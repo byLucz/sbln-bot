@@ -336,6 +336,17 @@ namespace sblngavnav6.Core
             await context.Channel.SendMessageAsync(embed: await EmbedHandler.CreateErrorEmbed(cmd.Name, reason));
         }
 
+        public static async Task ReportMissingArgsAsync(ICommandContext context, string commandName, string problem = "не хватает аргументов")
+        {
+            var prefix = UsedPrefix(context);
+            var help = HelpEmbedService.Find(commandName);
+            var hint = help is not null
+                ? $"\nкак надо: `{prefix}{help.Usage}`" + (help.Example is null ? "" : $"\nпример: `{help.Example}`")
+                : string.Empty;
+
+            await context.Channel.SendMessageAsync(embed: await EmbedHandler.CreateErrorEmbed(commandName, problem + hint));
+        }
+
         private static string UsedPrefix(ICommandContext context)
         {
             if (context.Channel is FrontierProxyChannel)

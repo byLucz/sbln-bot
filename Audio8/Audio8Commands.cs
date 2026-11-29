@@ -60,7 +60,7 @@ namespace sblngavnav6.Audio8
                 attachment = await ResolveAudioAttachmentAsync();
                 if (attachment is null)
                 {
-                    await ReplyAsync("напиши запрос или прикрепи аудиофайл (можно реплаем на голосовое)");
+                    await CommandHandler.ReportMissingArgsAsync(Context, "играй");
                     return;
                 }
 

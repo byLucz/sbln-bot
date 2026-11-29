@@ -43,7 +43,7 @@ public static class HelpEmbedService
 
         ("Музыкальные команды Audio8",
         [
-            new("играй|и", "играть трек, ссылку или аудио/войс из чата", Args: "[запрос или ссылка]", Example: "х и платина"),
+            new("играй|и", "играть трек, ссылку или аудио/войс из чата", Args: "<запрос, ссылка или файл>", Example: "х и платина"),
             new("выйди|л", "лив с канала"),
             new("плейлист|лист", "очередь композиций"),
             new("скип|ск", "скипнуть трек или до номера в очереди", Args: "[номер]", Example: "х ск 3"),
@@ -131,6 +131,11 @@ public static class HelpEmbedService
             .SelectMany(section => section.Commands)
             .FirstOrDefault(help => command.Aliases.Prepend(command.Name)
                 .Any(alias => help.Aliases.Contains(alias, StringComparer.OrdinalIgnoreCase)));
+
+    public static HelpCommand Find(string name) =>
+        Sections.Append(DevSection)
+            .SelectMany(section => section.Commands)
+            .FirstOrDefault(help => help.Aliases.Contains(name, StringComparer.OrdinalIgnoreCase));
 
     public static List<Embed> GetHelpPages(bool devGuild = false) =>
         (devGuild ? Sections.Append(DevSection) : Sections).Select(Page).ToList();

@@ -1,9 +1,9 @@
 using Lavalink4NET.Tracks;
 using MySqlConnector;
-using sblngavnav6.Common;
 using sblngavnav6.Data;
 using sblngavnav6.Services;
 using System.Collections.Concurrent;
+using static sblngavnav6.Common.CommonUtils.Text;
 
 namespace sblngavnav6.Audio8
 {
@@ -192,9 +192,9 @@ namespace sblngavnav6.Audio8
             await using var cmd = new MySqlCommand(sql, conn) { CommandTimeout = CommandTimeoutSeconds };
             cmd.Parameters.AddWithValue("@u", userId);
             cmd.Parameters.AddWithValue("@t", trackId);
-            cmd.Parameters.AddWithValue("@s", string.IsNullOrWhiteSpace(sourceKey) ? DBNull.Value : CommonUtils.Text.Truncate(sourceKey, 255));
-            cmd.Parameters.AddWithValue("@title", CommonUtils.Text.Truncate(title ?? "", 255));
-            cmd.Parameters.AddWithValue("@author", CommonUtils.Text.Truncate(author ?? "", 255));
+            cmd.Parameters.AddWithValue("@s", string.IsNullOrWhiteSpace(sourceKey) ? DBNull.Value : Truncate(sourceKey, 255));
+            cmd.Parameters.AddWithValue("@title", Truncate(title ?? "", 255));
+            cmd.Parameters.AddWithValue("@author", Truncate(author ?? "", 255));
             cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
             await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
         }
@@ -232,7 +232,7 @@ namespace sblngavnav6.Audio8
             await using var conn = await ConnectAsync().ConfigureAwait(false);
             await using var cmd = new MySqlCommand(sql, conn) { CommandTimeout = CommandTimeoutSeconds };
             if (hasTrack) cmd.Parameters.AddWithValue("@t", trackId);
-            if (hasSource) cmd.Parameters.AddWithValue("@s", CommonUtils.Text.Truncate(sourceKey, 255));
+            if (hasSource) cmd.Parameters.AddWithValue("@s", Truncate(sourceKey, 255));
             return Convert.ToInt32(await cmd.ExecuteScalarAsync().ConfigureAwait(false));
         }
 
@@ -268,10 +268,10 @@ namespace sblngavnav6.Audio8
 
             var record = new PlayRecord(
                 guildId,
-                CommonUtils.Text.Truncate(Audio8Service.TrackKey(track), 255),
-                CommonUtils.Text.Truncate(string.IsNullOrWhiteSpace(track.Title) ? "Track" : track.Title.Trim(), 255),
-                CommonUtils.Text.Truncate(track.Author?.Trim() ?? "", 255),
-                CommonUtils.Text.Truncate(track.SourceName?.Trim() ?? "", 32),
+                Truncate(Audio8Service.TrackKey(track), 255),
+                Truncate(string.IsNullOrWhiteSpace(track.Title) ? "Track" : track.Title.Trim(), 255),
+                Truncate(track.Author?.Trim() ?? "", 255),
+                Truncate(track.SourceName?.Trim() ?? "", 32),
                 durationMs,
                 listeners,
                 DateTime.UtcNow);

@@ -345,7 +345,7 @@ namespace sblngavnav6.Audio8
             {
                 new("📊 Итого",
                     $"треков: **{stats.TotalPlays}** (уникальных: **{stats.UniqueTracks}**)\n" +
-                    $"время: **{FormatStatDuration(stats.TotalDurationMs)}**")
+                    $"время: **{FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, stats.TotalDurationMs)))}**")
             };
 
             if (stats.TopTracks.Count > 0)
@@ -370,7 +370,7 @@ namespace sblngavnav6.Audio8
             if (stats.TopListeners.Count > 0)
             {
                 var lines = stats.TopListeners.Select((l, i) =>
-                    $"{i + 1}. **{Truncate(userName(l.UserId), 28)}** - {l.Plays} ({FormatStatDuration(l.DurationMs)})");
+                    $"{i + 1}. **{Truncate(userName(l.UserId), 28)}** - {l.Plays} ({FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, l.DurationMs)))})");
                 fields.Add(new EmbedFieldSpec("🎧 Главные слушатели", string.Join("\n", lines), true));
             }
 
@@ -390,7 +390,7 @@ namespace sblngavnav6.Audio8
             {
                 new("📊 Итого",
                     $"треков: **{stats.TotalPlays}** (уникальных: **{stats.UniqueTracks}**)\n" +
-                    $"время: **{FormatStatDuration(stats.TotalDurationMs)}**")
+                    $"время: **{FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, stats.TotalDurationMs)))}**")
             };
 
             if (stats.TopTracks.Count > 0)
@@ -420,17 +420,6 @@ namespace sblngavnav6.Audio8
                 Fields = fields,
                 Footer = $"powered by {EmbedHandler.AudioEngine}"
             });
-        }
-
-        private static string FormatStatDuration(long durationMs)
-        {
-            if (durationMs <= 0)
-                return "0м";
-
-            var ts = TimeSpan.FromMilliseconds(durationMs);
-            return ts.TotalHours >= 1
-                ? $"{(int)ts.TotalHours}ч {ts.Minutes}м"
-                : $"{Math.Max(1, (int)Math.Round(ts.TotalMinutes))}м";
         }
     }
 }

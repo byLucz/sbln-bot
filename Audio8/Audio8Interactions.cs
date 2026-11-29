@@ -11,6 +11,7 @@ using Lavalink4NET.Rest.Entities.Usage;
 using Lavalink4NET.Tracks;
 using sblngavnav6.Services;
 using System.Collections.Concurrent;
+using static sblngavnav6.Common.CommonUtils.Text;
 
 namespace sblngavnav6.Audio8
 {
@@ -209,7 +210,7 @@ namespace sblngavnav6.Audio8
 
         public static Action<ComponentBuilder, int> LikesCard(string playlistUrl, ulong ownerId) => (builder, _) =>
         {
-            builder.WithButton("Включить в войс", $"{LikesPlayId}:{ownerId}", ButtonStyle.Success, new Emoji(Audio8Constants.EmojiResume));
+            builder.WithButton("Включить в войс", $"{LikesPlayId}:{ownerId}", ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiResume));
             builder.WithButton("Открыть в Spotify", style: ButtonStyle.Link, url: playlistUrl);
         };
 
@@ -687,14 +688,15 @@ namespace sblngavnav6.Audio8
 
                 await RepaintNowPlayingAsync(component, player, outcome.LikeCount);
 
+                var trackLink = TrackLink(outcome.Track.Title, outcome.Track.Url);
                 var trackLabel = string.IsNullOrWhiteSpace(outcome.Track.Author)
-                    ? outcome.Track.Title
-                    : $"{outcome.Track.Title} - {outcome.Track.Author}";
+                    ? trackLink
+                    : $"{trackLink} - {outcome.Track.Author}";
 
                 var description = outcome.AddedToPlaylist
-                    ? $"❤️ Добавил **{trackLabel}** в [твой плейлист]({outcome.PlaylistUrl})" +
-                      (outcome.IsNewPlaylist ? "\nОткрой ссылку и нажми «+» в Spotify - все новые лайки будут появляться там автоматически" : "")
-                    : $"💔 Убрал **{trackLabel}** из [твоего плейлиста]({outcome.PlaylistUrl})";
+                    ? $"❤️ Добавил {trackLabel} в [твой плейлист]({outcome.PlaylistUrl})" +
+                      (outcome.IsNewPlaylist ? "\nОткрой ссылку и добавь плейлист к себе, все новые лайки будут появляться там автоматически" : "")
+                    : $"💔 Убрал {trackLabel} из [твоего плейлиста]({outcome.PlaylistUrl})";
 
                 var linkButton = new ComponentBuilder()
                     .WithButton("Открыть в Spotify", style: ButtonStyle.Link, url: outcome.PlaylistUrl)
