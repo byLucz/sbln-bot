@@ -364,7 +364,7 @@ namespace sblngavnav6.Audio8
 
             await player.PauseAsync();
             await ReplyAsync(embed: await Audio8Embeds.Info("пауза",
-                $"Поставил на паузу: {TrackLink(player.CurrentTrack.Title, player.CurrentTrack.Uri?.ToString())} ⏸️"));
+                $"Поставил на паузу: {TrackLabel(player.CurrentTrack.Author, player.CurrentTrack.Title, player.CurrentTrack.Uri?.ToString())} ⏸️"));
         }
 
         [Command("продолжи")]
@@ -389,7 +389,7 @@ namespace sblngavnav6.Audio8
 
             await player.ResumeAsync();
             await ReplyAsync(embed: await Audio8Embeds.Info("продолжи",
-                $"Продолжаю: {TrackLink(player.CurrentTrack.Title, player.CurrentTrack.Uri?.ToString())} ▶️"));
+                $"Продолжаю: {TrackLabel(player.CurrentTrack.Author, player.CurrentTrack.Title, player.CurrentTrack.Uri?.ToString())} ▶️"));
         }
 
         [Command("останови")]

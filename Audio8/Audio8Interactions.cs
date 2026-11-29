@@ -688,10 +688,7 @@ namespace sblngavnav6.Audio8
 
                 await RepaintNowPlayingAsync(component, player, outcome.LikeCount);
 
-                var trackLink = TrackLink(outcome.Track.Title, outcome.Track.Url);
-                var trackLabel = string.IsNullOrWhiteSpace(outcome.Track.Author)
-                    ? trackLink
-                    : $"{trackLink} - {outcome.Track.Author}";
+                var trackLabel = TrackLabel(outcome.Track.Author, outcome.Track.Title, outcome.Track.Url);
 
                 var description = outcome.AddedToPlaylist
                     ? $"❤️ Добавил {trackLabel} в [твой плейлист]({outcome.PlaylistUrl})" +

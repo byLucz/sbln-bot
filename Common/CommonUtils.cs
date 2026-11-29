@@ -227,6 +227,12 @@ namespace sblngavnav6.Common
                 return HasVisible(url) ? $"[{label}]({url.Trim()})" : label;
             }
 
+            public static string TrackLabel(string? author, string? title, string? url)
+            {
+                var link = TrackLink(title, url);
+                return HasVisible(author) ? $"{author.Trim()} - {link}" : link;
+            }
+
             public static string Percent(double value, int digits) =>
                 (value * 100).ToString($"0.{new string('0', digits)}", System.Globalization.CultureInfo.InvariantCulture) + "%";
 

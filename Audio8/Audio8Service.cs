@@ -727,7 +727,7 @@ namespace sblngavnav6.Audio8
 
                 await SendAsync(channel, await Audio8Embeds.Error(
                     "плеер",
-                    $"{TrackLink(track.Title, track.Uri?.ToString())} переиграл свою длительность, {next}")).ConfigureAwait(false);
+                    $"{TrackLabel(track.Author, track.Title, track.Uri?.ToString())} переиграл свою длительность, {next}")).ConfigureAwait(false);
             }
         }
 

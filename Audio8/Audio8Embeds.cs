@@ -33,7 +33,7 @@ namespace sblngavnav6.Audio8
             for (var i = 0; i < upcoming.Count; i++)
             {
                 var track = upcoming[i];
-                lines.Add($"{i + 1}. [{Truncate(track.Title ?? "track", 70)}]({track.Uri}) - {FormatTime(track.Duration)}");
+                lines.Add($"{i + 1}. {TrackLabel(Truncate(track.Author, 30), Truncate(track.Title ?? "track", 60), track.Uri?.ToString())} - {FormatTime(track.Duration)}");
             }
 
             var pages = new List<Embed>();
@@ -124,12 +124,12 @@ namespace sblngavnav6.Audio8
         public static Task<Embed> Skipped(Audio8Skip skip) =>
             EmbedHandler.Music(
                 "скип",
-                $"👀 Пропустили: {TrackLink(skip.Replaced?.Title, skip.Replaced?.Uri?.ToString())}\n" +
-                $"🦻 Поставили: {TrackLink(skip.Upcoming?.Title, skip.Upcoming?.Uri?.ToString())}",
+                $"👀 Пропустили: {TrackLabel(skip.Replaced?.Author, skip.Replaced?.Title, skip.Replaced?.Uri?.ToString())}\n" +
+                $"🦻 Поставили: {TrackLabel(skip.Upcoming?.Author, skip.Upcoming?.Title, skip.Upcoming?.Uri?.ToString())}",
                 Color.Green);
 
         public static Task<Embed> Previous(LavalinkTrack track) =>
-            EmbedHandler.Music("назад", $"⏮️ Вернул: {TrackLink(track.Title, track.Uri?.ToString())}", Color.Blue);
+            EmbedHandler.Music("назад", $"⏮️ Вернул: {TrackLabel(track?.Author, track?.Title, track?.Uri?.ToString())}", Color.Blue);
 
         public static Task<Embed> FilterList(string current)
         {
@@ -153,7 +153,7 @@ namespace sblngavnav6.Audio8
         public static Task<Embed> TrackFailed(LavalinkTrack track, string reason) =>
             EmbedHandler.MusicError(
                 "трек",
-                $"не смог доиграть {TrackLink(track?.Title, track?.Uri?.ToString())}\n{DescribeFailure(reason)}");
+                $"не смог доиграть {TrackLabel(track?.Author, track?.Title, track?.Uri?.ToString())}\n{DescribeFailure(reason)}");
 
         public static string DescribeFailure(string raw)
         {
@@ -202,7 +202,7 @@ namespace sblngavnav6.Audio8
         public static Task<Embed> Enqueued(LavalinkTrack track) =>
             EmbedHandler.Music(
                 null,
-                $"{TrackLink(track.Title, track.Uri?.ToString())} **добавлен в очередь** 🤙",
+                $"{TrackLabel(track.Author, track.Title, track.Uri?.ToString())} **добавлен в очередь** 🤙",
                 Color.Orange);
 
         public static Task<Embed> RecentPlaylists(IReadOnlyList<Audio8RecentPlaylist> recent)
@@ -229,7 +229,7 @@ namespace sblngavnav6.Audio8
         public static Task<Embed> Hoisted(LavalinkTrack track) =>
             EmbedHandler.Music(
                 "играй+",
-                $"💎 Трек {TrackLink(track.Title, track.Uri?.ToString())} добавлен в начало листа",
+                $"💎 Трек {TrackLabel(track.Author, track.Title, track.Uri?.ToString())} добавлен в начало листа",
                 Color.Green);
 
         public static Task<Embed> QueuePicked(Audio8QueuePick pick)
@@ -237,8 +237,8 @@ namespace sblngavnav6.Audio8
             var lines = new List<string>
             {
                 pick.PlayingNow
-                    ? $"▶️ Играет сейчас: {TrackLink(pick.Track?.Title, pick.Track?.Uri?.ToString())}"
-                    : $"💎 В начале листа: {TrackLink(pick.Track?.Title, pick.Track?.Uri?.ToString())}"
+                    ? $"▶️ Играет сейчас: {TrackLabel(pick.Track?.Author, pick.Track?.Title, pick.Track?.Uri?.ToString())}"
+                    : $"💎 В начале листа: {TrackLabel(pick.Track?.Author, pick.Track?.Title, pick.Track?.Uri?.ToString())}"
             };
 
             if (pick.Dropped > 0)
@@ -250,7 +250,7 @@ namespace sblngavnav6.Audio8
         public static Task<Embed> PickChosen(LavalinkTrack track) =>
             EmbedHandler.Music(
                 "лист+",
-                $"💎 Выбран трек: {TrackLink(track.Title, track.Uri?.ToString())}",
+                $"💎 Выбран трек: {TrackLabel(track.Author, track.Title, track.Uri?.ToString())}",
                 Color.Green);
 
         public static Task<Embed> Picks(IReadOnlyList<LavalinkTrack> picks, string header)
