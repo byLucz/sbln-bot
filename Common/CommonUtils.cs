@@ -227,10 +227,65 @@ namespace sblngavnav6.Common
                 return HasVisible(url) ? $"[{label}]({url.Trim()})" : label;
             }
 
-            public static string TrackLabel(string? author, string? title, string? url)
+            private static readonly System.Text.RegularExpressions.Regex TrackSeparatorRegex =
+                new(@"(?:\s+[-–—|]\s+|\s*[–—]\s*|:\s+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+            public static string TrackLabel(string? author, string? title, string? url, int maxAuthor = 0, int maxTitle = 0)
             {
-                var link = TrackLink(title, url);
-                return HasVisible(author) ? $"{author.Trim()} - {link}" : link;
+                var a = HasVisible(author) ? CollapseSpaces(author) : null;
+                if (a?.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase) == true)
+                    a = a[..^8].Trim();
+                if (!HasVisible(a) || a.Equals("unknown", StringComparison.OrdinalIgnoreCase) || a.Equals("unknown artist", StringComparison.OrdinalIgnoreCase))
+                    a = null;
+
+                var t = HasVisible(title) ? CollapseSpaces(title) : null;
+
+                if (a is not null && t is not null && TrackSeparatorRegex.Matches(t) is { Count: > 0 } matches)
+                {
+                    var ca = Compact(a);
+                    if (ca.Length > 0)
+                    {
+                        var (l, r) = SplitPart(t, matches[0]);
+                        var cl = HasVisible(l) && HasVisible(r) ? Compact(l) : "";
+
+                        if (cl.Length > 0 && (cl == ca || HasToken(l, a) || (cl.Length >= 3 && ca.Length > cl.Length && ca.StartsWith(cl, StringComparison.Ordinal) && cl.Length * 2 >= ca.Length)))
+                        {
+                            a = cl == ca ? a : l;
+                            t = r;
+                        }
+                        else
+                        {
+                            var (tl, tr) = matches.Count > 1 || cl.Length == 0 ? SplitPart(t, matches[^1]) : (l, r);
+                            if (HasVisible(tl) && HasVisible(tr) && Compact(tr) == ca)
+                                t = tl;
+                        }
+                    }
+                }
+
+                if (maxAuthor > 0 && a is not null) a = Truncate(a, maxAuthor);
+                if (maxTitle > 0 && t is not null) t = Truncate(t, maxTitle);
+
+                var link = TrackLink(t, url);
+                return a is not null ? $"{a} - {link}" : link;
+
+                static (string Left, string Right) SplitPart(string s, System.Text.RegularExpressions.Match m) =>
+                    (s[..m.Index].Trim(), s[(m.Index + m.Length)..].TrimStart(' ', '-', '–', '—', '|', ':').Trim());
+
+                static string Compact(string s) => string.Create(s.Length, s, (dst, src) =>
+                {
+                    var n = 0;
+                    foreach (var c in src)
+                        if (char.IsLetterOrDigit(c))
+                            dst[n++] = char.ToLowerInvariant(c);
+                }).TrimEnd('\0');
+
+                static bool HasToken(string h, string n)
+                {
+                    for (var i = 0; (i = h.IndexOf(n, i, StringComparison.OrdinalIgnoreCase)) >= 0; i += n.Length)
+                        if ((i == 0 || !char.IsLetterOrDigit(h[i - 1])) && (i + n.Length == h.Length || !char.IsLetterOrDigit(h[i + n.Length])))
+                            return true;
+                    return false;
+                }
             }
 
             public static string Percent(double value, int digits) =>

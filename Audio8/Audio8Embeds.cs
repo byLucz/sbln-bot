@@ -33,7 +33,7 @@ namespace sblngavnav6.Audio8
             for (var i = 0; i < upcoming.Count; i++)
             {
                 var track = upcoming[i];
-                lines.Add($"{i + 1}. {TrackLabel(Truncate(track.Author, 30), Truncate(track.Title ?? "track", 60), track.Uri?.ToString())} / {FormatTime(track.Duration)}");
+                lines.Add($"{i + 1}. {TrackLabel(track.Author, track.Title ?? "track", track.Uri?.ToString(), maxAuthor: 30, maxTitle: 60)} / {FormatTime(track.Duration)}");
             }
 
             var pages = new List<Embed>();
