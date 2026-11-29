@@ -82,18 +82,23 @@ namespace sblngavnav6.Core
             }
         }
 
-        private async Task HandleInteractionAsync(SocketInteraction socketInteraction)
+        private Task HandleInteractionAsync(SocketInteraction socketInteraction)
         {
-            try
+            _ = Task.Run(async () =>
             {
-                var ctx = new SocketInteractionContext(_client, socketInteraction);
-                await _interactions.ExecuteCommandAsync(ctx, _services);
-            }
-            catch (Exception ex)
-            {
-                await LoggingService.LogCriticalAsync("INTRS", "Ошибка обработки interaction", ex);
-                await RespondSafeAsync(socketInteraction, "🔴 Внутренняя ошибка, попробуй позже");
-            }
+                try
+                {
+                    var ctx = new SocketInteractionContext(_client, socketInteraction);
+                    await _interactions.ExecuteCommandAsync(ctx, _services);
+                }
+                catch (Exception ex)
+                {
+                    await LoggingService.LogCriticalAsync("INTRS", "Ошибка обработки interaction", ex);
+                    await RespondSafeAsync(socketInteraction, "🔴 Внутренняя ошибка, попробуй позже");
+                }
+            });
+
+            return Task.CompletedTask;
         }
 
         private async Task OnInteractionExecutedAsync(ICommandInfo command, IInteractionContext context, IResult result)

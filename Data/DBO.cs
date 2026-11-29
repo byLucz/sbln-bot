@@ -198,9 +198,12 @@ namespace sblngavnav6.Data
                 "DELETE FROM streamers WHERE twitch_id = @id",
                 cmd => cmd.Parameters.AddWithValue("@id", twitchId));
 
-        public static Task AddStatus(BotStatus status)
+        private static readonly object _statusCacheLock = new();
+        private static BotStatus _statusCache;
+
+        public static async Task AddStatus(BotStatus status)
         {
-            return ExecAsync(
+            await ExecAsync(
                 @"INSERT INTO statusbar (StatusText, StatusPos, StatusLink, StatusType)
                 VALUES (@text, @pos, @link, @type)",
                 cmd =>
@@ -209,7 +212,10 @@ namespace sblngavnav6.Data
                     cmd.Parameters.AddWithValue("@pos", status.Pos ?? "");
                     cmd.Parameters.AddWithValue("@link", status.Link ?? "");
                     cmd.Parameters.AddWithValue("@type", status.Type ?? "");
-                });
+                }).ConfigureAwait(false);
+
+            lock (_statusCacheLock)
+                _statusCache = status;
         }
 
         public static async Task UpdateLastStatus(BotStatus status)
@@ -228,11 +234,24 @@ namespace sblngavnav6.Data
                 }).ConfigureAwait(false);
 
             if (updated == 0)
+            {
                 await AddStatus(status).ConfigureAwait(false);
+                return;
+            }
+
+            lock (_statusCacheLock)
+                _statusCache = status;
         }
 
-        public static Task<BotStatus> GetLastStatus() =>
-            RowAsync(
+        public static async Task<BotStatus> GetLastStatus()
+        {
+            lock (_statusCacheLock)
+            {
+                if (_statusCache is not null)
+                    return _statusCache;
+            }
+
+            var loaded = await RowAsync(
                 @"SELECT StatusText, StatusPos, StatusLink, StatusType
                 FROM statusbar
                 ORDER BY id DESC
@@ -243,26 +262,25 @@ namespace sblngavnav6.Data
                     reader.IsDBNull(1) ? "" : reader.GetString(1),
                     reader.IsDBNull(2) ? "" : reader.GetString(2),
                     reader.IsDBNull(3) ? "" : reader.GetString(3)),
-                new BotStatus("", "", "", ""));
+                new BotStatus("", "", "", "")).ConfigureAwait(false);
 
-        public static async Task<List<string>> GetAllEmotes()
-        {
-            var lines = await RowsAsync("SELECT raw_line FROM emotes", null, reader => reader.GetString(0)?.Trim()).ConfigureAwait(false);
-
-            return lines.Where(line => !string.IsNullOrEmpty(line)).ToList();
+            lock (_statusCacheLock)
+                return _statusCache ??= loaded;
         }
 
-        public static async Task<string> GetRandomEmote()
-        {
-            var all = await GetAllEmotes().ConfigureAwait(false);
-            if (all.Count == 0)
-                return null;
-            return all.RandomList();
-        }
+        public static Task<string> GetRandomEmote() =>
+            ScalarAsync(
+                "SELECT raw_line FROM emotes WHERE raw_line IS NOT NULL AND TRIM(raw_line) <> '' ORDER BY RAND() LIMIT 1",
+                null,
+                value => value?.ToString()?.Trim());
 
-        public static Task AddBook(string title, string authors, string imageUrl, string user)
+        private static readonly object _bookCacheLock = new();
+        private static bool _hasBookCache;
+        private static (int id, string title, string authors, string image, DateTime selectedDate, string suggestedBy) _bookCache;
+
+        public static async Task AddBook(string title, string authors, string imageUrl, string user)
         {
-            return ExecAsync(
+            await ExecAsync(
                 @"INSERT INTO books (title, authors, image, selected_date, suggested_by, season)
                 VALUES (@t, @a, @i, @d, @u, @s)",
                 cmd =>
@@ -273,12 +291,21 @@ namespace sblngavnav6.Data
                     cmd.Parameters.AddWithValue("@d", DateTime.UtcNow.ToString("yyyy-MM-dd"));
                     cmd.Parameters.AddWithValue("@u", user);
                     cmd.Parameters.AddWithValue("@s", Global.Vars.Cfg.booksSeason);
-                });
+                }).ConfigureAwait(false);
+
+            lock (_bookCacheLock)
+                _hasBookCache = false;
         }
 
-        public static Task<(int id, string title, string authors, string image, DateTime selectedDate, string suggestedBy)> GetLastBook()
+        public static async Task<(int id, string title, string authors, string image, DateTime selectedDate, string suggestedBy)> GetLastBook()
         {
-            return RowAsync(
+            lock (_bookCacheLock)
+            {
+                if (_hasBookCache)
+                    return _bookCache;
+            }
+
+            var loaded = await RowAsync(
                 @"SELECT id, title, authors, image, selected_date, suggested_by FROM books ORDER BY selected_date DESC, id DESC LIMIT 1",
                 null,
                 r => (
@@ -288,7 +315,14 @@ namespace sblngavnav6.Data
                     r.IsDBNull(r.GetOrdinal("image")) ? string.Empty : r.GetString("image"),
                     r.GetDateTime("selected_date"),
                     r.GetString("suggested_by")),
-                (0, string.Empty, string.Empty, string.Empty, DateTime.MinValue, string.Empty));
+                (0, string.Empty, string.Empty, string.Empty, DateTime.MinValue, string.Empty)).ConfigureAwait(false);
+
+            lock (_bookCacheLock)
+            {
+                _bookCache = loaded;
+                _hasBookCache = true;
+                return loaded;
+            }
         }
 
         public static async Task<bool> CanSelectNewBook()
@@ -301,9 +335,12 @@ namespace sblngavnav6.Data
             return last is null || (DateTime.UtcNow - last.Value).TotalDays >= 7;
         }
 
-        public static Task RemoveBook(int id)
+        public static async Task RemoveBook(int id)
         {
-            return ExecAsync("DELETE FROM books WHERE id = @id", cmd => cmd.Parameters.AddWithValue("@id", id));
+            await ExecAsync("DELETE FROM books WHERE id = @id", cmd => cmd.Parameters.AddWithValue("@id", id)).ConfigureAwait(false);
+
+            lock (_bookCacheLock)
+                _hasBookCache = false;
         }
 
         public static bool TryParseScores(string[] input, out int[] scores)

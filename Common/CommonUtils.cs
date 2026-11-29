@@ -563,6 +563,49 @@ namespace sblngavnav6.Common
                 result = new TimeSpan(hours, minutes, seconds);
                 return true;
             }
+
+            public static bool TryParseSeek(string input, TimeSpan current, out TimeSpan result)
+            {
+                result = default;
+
+                if (string.IsNullOrWhiteSpace(input))
+                    return false;
+
+                var trimmed = input.Trim();
+
+                if (trimmed[0] is '+' or '-')
+                {
+                    var sign = trimmed[0] == '+' ? 1 : -1;
+                    var rest = trimmed[1..].Trim();
+                    if (string.IsNullOrEmpty(rest))
+                        return false;
+
+                    TimeSpan delta;
+                    if (TryParseTimecode(rest, out delta))
+                    {
+                    }
+                    else if (rest.EndsWith('м') || rest.EndsWith('m') || rest.EndsWith('М') || rest.EndsWith('M'))
+                    {
+                        if (!int.TryParse(rest[..^1].Trim(), out var mins) || mins < 0)
+                            return false;
+                        delta = TimeSpan.FromMinutes(mins);
+                    }
+                    else
+                    {
+                        var secPart = rest.EndsWith('с') || rest.EndsWith('s') || rest.EndsWith('С') || rest.EndsWith('S')
+                            ? rest[..^1].Trim()
+                            : rest;
+                        if (!int.TryParse(secPart, out var secs) || secs < 0)
+                            return false;
+                        delta = TimeSpan.FromSeconds(secs);
+                    }
+
+                    result = current + (sign > 0 ? delta : -delta);
+                    return true;
+                }
+
+                return TryParseTimecode(trimmed, out result);
+            }
         }
 
         public static bool IsIoFailure(Exception ex) =>

@@ -59,9 +59,13 @@ namespace sblngavnav6.Core
                 : Discord.Interactions.PreconditionResult.FromSuccess();
     }
 
-    public class RequireOwnerInteractionAttribute : Discord.Interactions.RequireOwnerAttribute
+    public class RequireOwnerInteractionAttribute : Discord.Interactions.PreconditionAttribute
     {
-        public override string ErrorMessage => "недостаточно прав";
+        public override async Task<Discord.Interactions.PreconditionResult> CheckRequirementsAsync(
+            IInteractionContext context, ICommandInfo commandInfo, IServiceProvider services)
+            => await SuperuserGate.IsBotOwnerAsync(context.Client, context.User)
+                ? Discord.Interactions.PreconditionResult.FromSuccess()
+                : Discord.Interactions.PreconditionResult.FromError("недостаточно прав");
     }
 
     public static class DevAccessGate

@@ -19,7 +19,7 @@ namespace sblngavnav6.Core
             bool Pager);
 
         private readonly ConcurrentDictionary<ulong, View> _views = new();
-        private readonly ConcurrentDictionary<string, (IMessageChannel Channel, ulong MessageId)> _scopes = new();
+        private readonly ConcurrentDictionary<string, IUserMessage> _scopes = new();
         private CancellationTokenSource _cleanupCts;
         private Task _cleanupTask = Task.CompletedTask;
         private bool _disposed;
@@ -52,7 +52,7 @@ namespace sblngavnav6.Core
                             _views.TryRemove(kv);
 
                     foreach (var kv in _scopes.ToArray())
-                        if (!_views.ContainsKey(kv.Value.MessageId))
+                        if (!_views.ContainsKey(kv.Value.Id))
                             _scopes.TryRemove(kv);
                 }
             }
@@ -85,27 +85,27 @@ namespace sblngavnav6.Core
                 _views[msg.Id] = new View(pages, startPage, ownerId, DateTimeOffset.UtcNow, decorate, pager);
 
             if (!string.IsNullOrEmpty(scope))
-                await RetireAsync(scope, channel, msg.Id);
+                Retire(scope, msg);
 
             return msg;
         }
 
-        private async Task RetireAsync(string scope, IMessageChannel channel, ulong keepId)
+        private void Retire(string scope, IUserMessage keep)
         {
-            if (_scopes.TryGetValue(scope, out var previous) && previous.MessageId != keepId)
-                await ClearAsync(previous.Channel, previous.MessageId);
+            if (_scopes.TryGetValue(scope, out var previous) && previous.Id != keep.Id)
+            {
+                _views.TryRemove(previous.Id, out _);
+                _ = ClearAsync(previous);
+            }
 
-            _scopes[scope] = (channel, keepId);
+            _scopes[scope] = keep;
         }
 
-        private async Task ClearAsync(IMessageChannel channel, ulong messageId)
+        private static async Task ClearAsync(IUserMessage message)
         {
-            _views.TryRemove(messageId, out _);
-
             try
             {
-                if (await channel.GetMessageAsync(messageId) is IUserMessage message)
-                    await message.ModifyAsync(properties => properties.Components = new ComponentBuilder().Build());
+                await message.ModifyAsync(properties => properties.Components = new ComponentBuilder().Build()).ConfigureAwait(false);
             }
             catch (Exception) { }
         }

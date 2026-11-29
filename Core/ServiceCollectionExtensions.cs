@@ -34,7 +34,6 @@ namespace sblngavnav6.Core
                     | GatewayIntents.MessageContent
                     | GatewayIntents.GuildVoiceStates
                     | GatewayIntents.GuildEmojis
-                    | GatewayIntents.GuildPresences
                     | GatewayIntents.DirectMessages
             };
 

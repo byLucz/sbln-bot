@@ -147,16 +147,18 @@ namespace sblngavnav6.Core
             _eventsHooked = false;
         }
 
-        private async Task HandleMessageAsync(SocketMessage socketMessage)
+        private Task HandleMessageAsync(SocketMessage socketMessage)
         {
-            if (socketMessage is not SocketUserMessage message)
-                return;
+            if (socketMessage is not SocketUserMessage message || message.Author.IsBot)
+                return Task.CompletedTask;
 
-            if (message.Author.IsBot)
-                return;
-
-            if (await TryHandleMailReplyAsync(message))
-                return;
+            if (message.Channel is IDMChannel
+                && message.Reference?.MessageId.IsSpecified == true
+                && _mailReplyRoutes.ContainsKey(message.Reference.MessageId.Value))
+            {
+                _ = Task.Run(() => DispatchMailReplyAsync(message));
+                return Task.CompletedTask;
+            }
 
             var context = new SocketCommandContext(_client, message);
 
@@ -167,20 +169,45 @@ namespace sblngavnav6.Core
 
             if (hasPrefix)
             {
+                _ = Task.Run(() => DispatchCommandAsync(context, message.Author.Id, characterPos));
+                return Task.CompletedTask;
+            }
+
+            if (Global.Vars.Cfg.gvrEnabled && DevGuildGate.IsDevGuild(context.Guild))
+                _ = Task.Run(() => TrySendGeneratedAsync(context));
+
+            return Task.CompletedTask;
+        }
+
+        private async Task DispatchMailReplyAsync(SocketUserMessage message)
+        {
+            try
+            {
+                await TryHandleMailReplyAsync(message);
+            }
+            catch (Exception ex)
+            {
+                await LoggingService.LogErrorAsync("XMAIL", "Ошибка обработки ответа на почту", ex);
+            }
+        }
+
+        private async Task DispatchCommandAsync(SocketCommandContext context, ulong userId, int characterPos)
+        {
+            try
+            {
                 var result = await _commands.ExecuteAsync(context, characterPos, _services);
 
                 if (!result.IsSuccess)
                 {
                     await LoggingService.LogInformationAsync(
                         "COMND",
-                        $"Команда завершилась с ошибкой. User={message.Author.Id}, Error={result.Error}, Reason={result.ErrorReason}");
+                        $"Команда завершилась с ошибкой. User={userId}, Error={result.Error}, Reason={result.ErrorReason}");
                 }
-
-                return;
             }
-
-            if (Global.Vars.Cfg.gvrEnabled && DevGuildGate.IsDevGuild(context.Guild))
-                _ = Task.Run(() => TrySendGeneratedAsync(context));
+            catch (Exception ex)
+            {
+                await LoggingService.LogErrorAsync("COMND", $"Ошибка выполнения команды. User={userId}", ex);
+            }
         }
 
         private async Task TrySendGeneratedAsync(SocketCommandContext context)

@@ -165,6 +165,8 @@ namespace sblngavnav6.BooksClub
                 return;
             }
 
+            await DeferAsync(ephemeral: true);
+
             var book = await DataBase.GetLastBook();
 
             if (book.id == 0)
@@ -181,7 +183,7 @@ namespace sblngavnav6.BooksClub
 
             var scores = new int[BookRating.Criteria.Length];
 
-            await RespondAsync(
+            await FollowupAsync(
                 embed: BookRating.Draft(book.title, book.authors, scores),
                 components: _pager.BuildControls(BookRating.Selects(book.id, scores)),
                 ephemeral: true);
@@ -319,7 +321,14 @@ namespace sblngavnav6.BooksClub
             });
         }
 
-        private async Task FailAsync(string reason) =>
-            await RespondAsync(embed: await EmbedHandler.CreateErrorEmbed("книжный клуб", reason), ephemeral: true);
+        private async Task FailAsync(string reason)
+        {
+            var embed = await EmbedHandler.CreateErrorEmbed("книжный клуб", reason);
+
+            if (Context.Interaction.HasResponded)
+                await FollowupAsync(embed: embed, ephemeral: true);
+            else
+                await RespondAsync(embed: embed, ephemeral: true);
+        }
     }
 }
