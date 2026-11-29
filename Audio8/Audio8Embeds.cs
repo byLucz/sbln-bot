@@ -33,7 +33,7 @@ namespace sblngavnav6.Audio8
             for (var i = 0; i < upcoming.Count; i++)
             {
                 var track = upcoming[i];
-                lines.Add($"{i + 1}. {TrackLabel(Truncate(track.Author, 30), Truncate(track.Title ?? "track", 60), track.Uri?.ToString())} - {FormatTime(track.Duration)}");
+                lines.Add($"{i + 1}. {TrackLabel(Truncate(track.Author, 30), Truncate(track.Title ?? "track", 60), track.Uri?.ToString())} / {FormatTime(track.Duration)}");
             }
 
             var pages = new List<Embed>();
@@ -70,6 +70,12 @@ namespace sblngavnav6.Audio8
 
         public static string SourceLabel(LavalinkTrack track)
         {
+            if (Audio8Reserve.IsReserveTrack(track))
+                return "yt-dlp";
+
+            if (IsDiscordMedia(track))
+                return "Discord";
+
             var source = track?.SourceName?.Trim().ToLowerInvariant();
 
             return source switch
@@ -78,11 +84,22 @@ namespace sblngavnav6.Audio8
                 "soundcloud" => "SoundCloud",
                 "spotify" => "Spotify",
                 "flowery" or "flowery-tts" => "TTS",
-                "local" => "локальный файл",
-                "http" or "https" => "прямая ссылка",
                 null or "" => "источник неизвестен",
                 _ => track.SourceName
             };
+        }
+
+        private static bool IsDiscordMedia(LavalinkTrack track)
+        {
+            if (track is null)
+                return false;
+
+            var host = track.Uri?.Host;
+            if (string.IsNullOrWhiteSpace(host) && Uri.TryCreate(track.Identifier, UriKind.Absolute, out var uri))
+                host = uri.Host;
+
+            return string.Equals(host, "cdn.discordapp.com", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(host, "media.discordapp.net", StringComparison.OrdinalIgnoreCase);
         }
 
         public static Task<Embed> Info(string sub, string description) =>

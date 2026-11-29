@@ -32,6 +32,14 @@ namespace sblngavnav6.Audio8
             && track.SourceName is not ("http" or "local" or "flowery" or "flowery-tts")
             && track.Identifier?.StartsWith("ftts://", StringComparison.OrdinalIgnoreCase) != true;
 
+        public static bool IsReserveTrack(LavalinkTrack track) =>
+            Configured
+            && track is not null
+            && Uri.TryCreate(track.Identifier, UriKind.Absolute, out var uri)
+            && uri.Host.Equals(Global.Vars.Cfg.lavaYtAgent.Trim(), StringComparison.OrdinalIgnoreCase)
+            && uri.Port == Global.Vars.Cfg.lavaYtAgentPort
+            && uri.AbsolutePath.StartsWith("/audio/", StringComparison.OrdinalIgnoreCase);
+
         public async Task<string> StatusAsync(CancellationToken cancellationToken = default)
         {
             if (!Configured)
