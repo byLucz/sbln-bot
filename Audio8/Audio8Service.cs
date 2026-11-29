@@ -851,6 +851,62 @@ namespace sblngavnav6.Audio8
             return snapshots;
         }
 
+        internal async Task SaveSnapshotNowAsync(CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var state = await CaptureStateAsync(cancellationToken).ConfigureAwait(false);
+                await _persistence.SaveAsync(state, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Сохранение снимка не удалось: {ex.Message}").ConfigureAwait(false);
+            }
+        }
+
+        public async Task<bool> SendNowPlayingAsync(Audio8Player player, ITextChannel channel, CancellationToken cancellationToken = default)
+        {
+            if (player?.CurrentTrack is not { } track || channel is null)
+                return false;
+
+            player.TextChannelId = channel.Id;
+
+            var previous = player.NowPlayingMessage;
+            player.NowPlayingMessage = null;
+            player.NowPlayingExpanded = false;
+
+            var embed = await Audio8Embeds.NowPlaying(track, player).ConfigureAwait(false);
+            var paused = player.IsPaused || player.State is PlayerState.Paused;
+            var controls = Audio8Controls.NowPlaying(player.RepeatEnabled, expanded: false, paused: paused);
+
+            player.NowPlayingMessage = await SendWithControlsAsync(channel, embed, controls).ConfigureAwait(false);
+            player.MarkAnnounced(track);
+            _ = ClearMessageControlsAsync(previous);
+            return true;
+        }
+
+        private async Task ClearMessageControlsAsync(IUserMessage message)
+        {
+            if (message is null)
+                return;
+
+            try { await ModifyAsync(message, clearControls: true).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is HttpException or TimeoutException) { }
+        }
+
+        private async Task ClearMessageControlsByIdAsync(ITextChannel channel, ulong messageId)
+        {
+            if (channel is null || messageId == 0)
+                return;
+
+            try
+            {
+                if (await channel.GetMessageAsync(messageId).ConfigureAwait(false) is IUserMessage message)
+                    await ModifyAsync(message, clearControls: true).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpException or TimeoutException) { }
+        }
+
         internal async Task<bool> RestoreAsync(Audio8GuildSnapshot snapshot, CancellationToken cancellationToken = default)
         {
             var voiceChannel = await WaitForVoiceChannelAsync(snapshot, cancellationToken).ConfigureAwait(false);
@@ -859,6 +915,7 @@ namespace sblngavnav6.Audio8
 
             var player = await JoinAsync(voiceChannel, snapshot.TextChannelId, cancellationToken).ConfigureAwait(false);
             player.SilentMode = true;
+            LavalinkTrack restoredTrack = null;
 
             try
             {
@@ -882,6 +939,7 @@ namespace sblngavnav6.Audio8
                     if (current is null)
                         return;
 
+                    restoredTrack = current;
                     player.RestoredTrackId = current.Identifier;
                     player.RestoredAt = DateTimeOffset.UtcNow;
 
@@ -890,10 +948,29 @@ namespace sblngavnav6.Audio8
                         ? new TrackPlayProperties(StartPosition: start)
                         : default;
 
+                    var started = snapshot.Paused
+                        ? player.WaitForTrackStartAsync(Audio8Constants.TrackStartTimeout, cancellationToken)
+                        : Task.CompletedTask;
+
                     await player.PlayAsync(current, enqueue: false, properties, cancellationToken).ConfigureAwait(false);
 
                     if (snapshot.Paused)
-                        await player.PauseAsync(cancellationToken).ConfigureAwait(false);
+                    {
+                        if (!player.IsPaused && player.State is not PlayerState.Paused)
+                            await player.PauseAsync(cancellationToken).ConfigureAwait(false);
+
+                        await started.ConfigureAwait(false);
+
+                        if (!player.IsPaused && player.State is not PlayerState.Paused)
+                            await player.PauseAsync(cancellationToken).ConfigureAwait(false);
+
+                        if (current.IsSeekable && start > TimeSpan.Zero)
+                        {
+                            var drifted = (player.Position?.Position ?? TimeSpan.Zero) - start;
+                            if (drifted.Duration() > TimeSpan.FromMilliseconds(500))
+                                await player.SeekAsync(start, cancellationToken).ConfigureAwait(false);
+                        }
+                    }
                 }, cancellationToken).ConfigureAwait(false);
 
                 if (snapshot.BassBoostLevel > Audio8Constants.MinBassBoost)
@@ -901,10 +978,21 @@ namespace sblngavnav6.Audio8
 
                 if (!string.IsNullOrWhiteSpace(snapshot.FilterPreset) && snapshot.FilterPreset != Audio8Constants.NoFilterPreset)
                     await ApplyFilterAsync(player, snapshot.FilterPreset, cancellationToken).ConfigureAwait(false);
+
+                if (snapshot.Paused && restoredTrack is not null && !player.IsPaused && player.State is not PlayerState.Paused)
+                    await player.PauseAsync(cancellationToken).ConfigureAwait(false);
             }
             finally
             {
                 player.SilentMode = false;
+            }
+
+            if (restoredTrack is not null && ResolveTextChannel(player) is { } textChannel)
+            {
+                if (snapshot.NowPlayingMessageId != 0)
+                    _ = ClearMessageControlsByIdAsync(textChannel, snapshot.NowPlayingMessageId);
+
+                await SendNowPlayingAsync(player, textChannel, cancellationToken).ConfigureAwait(false);
             }
 
             return true;

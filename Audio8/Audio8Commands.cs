@@ -356,13 +356,14 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            if (player.State is PlayerState.Paused)
+            if (player.IsPaused || player.State is PlayerState.Paused)
             {
                 await ReplyAsync(embed: await Audio8Embeds.Error("пауза", "але, я уже на паузе"));
                 return;
             }
 
             await player.PauseAsync();
+            _ = _service.SaveSnapshotNowAsync();
             await ReplyAsync(embed: await Audio8Embeds.Info("пауза",
                 $"Поставил на паузу: {TrackLabel(player.CurrentTrack.Author, player.CurrentTrack.Title, player.CurrentTrack.Uri?.ToString())} ⏸️"));
         }
@@ -381,15 +382,33 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            if (player.State is not PlayerState.Paused)
+            if (!player.IsPaused && player.State is not PlayerState.Paused)
             {
                 await ReplyAsync(embed: await Audio8Embeds.Error("продолжи", "я не на паузе!!"));
                 return;
             }
 
             await player.ResumeAsync();
+            _ = _service.SaveSnapshotNowAsync();
             await ReplyAsync(embed: await Audio8Embeds.Info("продолжи",
                 $"Продолжаю: {TrackLabel(player.CurrentTrack.Author, player.CurrentTrack.Title, player.CurrentTrack.Uri?.ToString())} ▶️"));
+        }
+
+        [Command("плеер")]
+        [Alias("сейчас")]
+        public async Task PlayerPanelAsync()
+        {
+            var player = await RequirePlayerAsync();
+            if (player is null)
+                return;
+
+            if (player.CurrentTrack is null || Context.Channel is not ITextChannel channel)
+            {
+                await ReplyAsync(embed: await Audio8Embeds.Error("плеер", "сейчас ничего не играет"));
+                return;
+            }
+
+            await _service.SendNowPlayingAsync(player, channel);
         }
 
         [Command("останови")]

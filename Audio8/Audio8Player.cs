@@ -121,6 +121,16 @@ namespace sblngavnav6.Audio8
             return Audio8Announcement.Fresh;
         }
 
+        public void MarkAnnounced(LavalinkTrack track)
+        {
+            if (track is null)
+                return;
+
+            _announcedKey = Audio8Service.TrackKey(track);
+            _announcedAt = DateTimeOffset.UtcNow;
+            PlayCount = 1;
+        }
+
         protected override ValueTask NotifyTrackStartedAsync(ITrackQueueItem track, CancellationToken cancellationToken = default)
         {
             Interlocked.Exchange(ref _trackStartAwaiter, null)?.TrySetResult(true);

@@ -1,4 +1,5 @@
 ﻿using Discord;
+using Lavalink4NET.Players;
 using Lavalink4NET.Rest.Entities.Usage;
 using Lavalink4NET.Tracks;
 using sblngavnav6.Common;
@@ -123,6 +124,9 @@ namespace sblngavnav6.Audio8
 
             if (player.FilterPreset != Audio8Constants.NoFilterPreset)
                 extra.Add($"🎛️ **Фильтр:** {player.FilterPreset}");
+
+            if (player.IsPaused || player.State is PlayerState.Paused)
+                extra.Add("⏸️ **На паузе**");
 
             if (player.IsRestored(track))
                 extra.Add($"♻️ **Восстановлен:** после перезапуска, {FormatAge(DateTimeOffset.UtcNow - (player.RestoredAt ?? DateTimeOffset.UtcNow))} назад");

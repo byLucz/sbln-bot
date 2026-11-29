@@ -486,6 +486,7 @@ namespace sblngavnav6.Audio8
         public int BassBoostLevel { get; set; } = Audio8Constants.MinBassBoost;
         public string FilterPreset { get; set; } = Audio8Constants.NoFilterPreset;
         public bool Paused { get; set; }
+        public ulong NowPlayingMessageId { get; set; }
     }
 
     internal sealed class Audio8LegacyGuild
@@ -627,6 +628,7 @@ namespace sblngavnav6.Audio8
                 hash.Add(player.BassBoostLevel);
                 hash.Add(player.FilterPreset);
                 hash.Add(player.Paused);
+                hash.Add(player.NowPlayingMessageId);
                 hash.Add(player.Queue.Count);
 
                 foreach (var track in player.Queue)
@@ -657,7 +659,8 @@ namespace sblngavnav6.Audio8
                 Volume = player.Volume,
                 BassBoostLevel = player.BassBoostLevel,
                 FilterPreset = player.FilterPreset,
-                Paused = player.State is Lavalink4NET.Players.PlayerState.Paused
+                Paused = player.IsPaused || player.State is Lavalink4NET.Players.PlayerState.Paused,
+                NowPlayingMessageId = player.NowPlayingMessage?.Id ?? 0
             };
         }
 

@@ -198,11 +198,11 @@ namespace sblngavnav6.Audio8
 
             if (showLike)
             {
-                var label = likeCount > 1 ? $"Лайк ({likeCount})" : likeCount == 1 ? "В лайках" : "Лайк";
+                var label = likeCount > 0 ? $"Лайк ({likeCount})" : "Лайк";
                 builder.WithButton(
                     label,
                     $"{NowPlayingId}:like",
-                    likeCount > 0 ? ButtonStyle.Success : ButtonStyle.Secondary,
+                    ButtonStyle.Secondary,
                     new Emoji(Audio8Constants.EmojiLike),
                     row: 1);
             }
@@ -638,11 +638,12 @@ namespace sblngavnav6.Audio8
 
                 await component.DeferAsync();
 
-                if (player.State is PlayerState.Paused)
+                if (player.IsPaused || player.State is PlayerState.Paused)
                     await player.ResumeAsync();
                 else
                     await player.PauseAsync();
 
+                _ = _service.SaveSnapshotNowAsync();
                 await RepaintNowPlayingAsync(component, player);
                 return;
             }
@@ -726,7 +727,7 @@ namespace sblngavnav6.Audio8
             var showLike = player.NowPlayingExpanded && Audio8SpotifyService.Configured && Audio8SpotifyService.SupportsTrack(track);
             var likeCount = showLike ? (knownLikeCount ?? await _spotify.CountLikesAsync(track)) : 0;
             var controls = _service.BuildControls(
-                Audio8Controls.NowPlaying(player.RepeatEnabled, player.NowPlayingExpanded, player.State is PlayerState.Paused, showLike, likeCount));
+                Audio8Controls.NowPlaying(player.RepeatEnabled, player.NowPlayingExpanded, player.IsPaused || player.State is PlayerState.Paused, showLike, likeCount));
 
             await component.ModifyOriginalResponseAsync(message =>
             {
