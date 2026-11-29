@@ -1,6 +1,7 @@
 ﻿using Discord.WebSocket;
 using Lavalink4NET;
 using Lavalink4NET.Events;
+using Lavalink4NET.Events.Players;
 using Lavalink4NET.Extensions;
 using Lavalink4NET.InactivityTracking;
 using Lavalink4NET.InactivityTracking.Events;
@@ -27,9 +28,11 @@ namespace sblngavnav6.Audio8
         private readonly Audio8Interactions _interactions;
         private readonly Audio8StatsTracker _stats;
         private readonly Audio8Persistence _persistence;
+        private readonly Audio8Db _db;
 
         private DateTimeOffset? _disconnectedSinceUtc;
         private DateTimeOffset? _lastDisconnectLogUtc;
+        private DateTimeOffset _lastStatsFlushUtc = DateTimeOffset.UtcNow;
         private int _reconnectAttempts;
 
         private CancellationTokenSource _snapshotCts;
@@ -45,9 +48,11 @@ namespace sblngavnav6.Audio8
             Audio8Service service,
             Audio8Interactions interactions,
             Audio8StatsTracker stats,
-            Audio8Persistence persistence)
+            Audio8Persistence persistence,
+            Audio8Db db)
         {
             _persistence = persistence;
+            _db = db;
             _client = client;
             _audio = audio;
             _inactivity = inactivity;
@@ -58,20 +63,57 @@ namespace sblngavnav6.Audio8
             _inactivity.PlayerInactive += OnPlayerInactiveAsync;
             _audio.ConnectionReady += OnConnectionReadyAsync;
             _audio.ConnectionClosed += OnConnectionClosedAsync;
+            _audio.WebSocketClosed += OnWebSocketClosedAsync;
             _client.UserVoiceStateUpdated += OnVoiceStateUpdatedAsync;
         }
 
-        private async Task OnVoiceStateUpdatedAsync(SocketUser user, SocketVoiceState before, SocketVoiceState after)
+        private Task OnVoiceStateUpdatedAsync(SocketUser user, SocketVoiceState before, SocketVoiceState after)
         {
             if (user.Id != _client.CurrentUser?.Id || before.VoiceChannel is null || after.VoiceChannel is not null)
-                return;
+                return Task.CompletedTask;
 
             var guildId = before.VoiceChannel.Guild.Id;
             if (_service.ConsumeVoluntaryLeave(guildId))
-                return;
+                return Task.CompletedTask;
 
-            await LoggingService.LogInformationAsync(Audio8Constants.LogSource, $"Выкинули из войса g={guildId}");
-            await _service.HandleKickedAsync(guildId).ConfigureAwait(false);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await LoggingService.LogInformationAsync(Audio8Constants.LogSource, $"Выкинули из войса g={guildId}");
+                    await _service.HandleKickedAsync(guildId).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Обработка вылета из войса g={guildId}: {ex.Message}");
+                }
+            });
+
+            return Task.CompletedTask;
+        }
+
+        private Task OnWebSocketClosedAsync(object sender, WebSocketClosedEventArgs args)
+        {
+            if ((int)args.CloseCode != 4014 || !args.ByRemote || args.Player is not { GuildId: var guildId })
+                return Task.CompletedTask;
+
+            if (_service.IsBotInVoice(guildId))
+                return Task.CompletedTask;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"WS 4014 (вылет из войса), сбрасываю плеер g={guildId}");
+                    await _service.HandleKickedAsync(guildId).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Сброс плеера после WS 4014 g={guildId}: {ex.Message}");
+                }
+            });
+
+            return Task.CompletedTask;
         }
 
         private static string Node => $"{Global.Vars.Cfg.lavaHost}:{Global.Vars.Cfg.lavaPort}";
@@ -259,6 +301,24 @@ namespace sblngavnav6.Audio8
                     {
                         await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Проверка длительности не удалась: {ex.Message}");
                     }
+
+                    try { await _service.CleanupGhostPlayersAsync(cancellationToken).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                    catch (Exception ex)
+                    {
+                        await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Очистка плееров-призраков не удалась: {ex.Message}");
+                    }
+
+                    if (DateTimeOffset.UtcNow - _lastStatsFlushUtc >= Audio8Constants.StatsFlushInterval)
+                    {
+                        _lastStatsFlushUtc = DateTimeOffset.UtcNow;
+                        try { await _db.FlushPlaysAsync(cancellationToken).ConfigureAwait(false); }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                        catch (Exception ex)
+                        {
+                            await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Сброс статистики не удался: {ex.Message}");
+                        }
+                    }
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
@@ -290,6 +350,12 @@ namespace sblngavnav6.Audio8
                 await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Снимок состояния не сохранён: {ex.Message}");
             }
 
+            try { await _db.FlushPlaysAsync().ConfigureAwait(false); }
+            catch (Exception ex)
+            {
+                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Статистика при остановке не сброшена: {ex.Message}");
+            }
+
             foreach (var guildId in _service.GetActiveGuildIds())
                 await _service.LeaveAsync(guildId).ConfigureAwait(false);
 
@@ -317,6 +383,7 @@ namespace sblngavnav6.Audio8
             _inactivity.PlayerInactive -= OnPlayerInactiveAsync;
             _audio.ConnectionReady -= OnConnectionReadyAsync;
             _audio.ConnectionClosed -= OnConnectionClosedAsync;
+            _audio.WebSocketClosed -= OnWebSocketClosedAsync;
             _client.UserVoiceStateUpdated -= OnVoiceStateUpdatedAsync;
 
             await StopAsync().ConfigureAwait(false);
@@ -374,6 +441,8 @@ namespace sblngavnav6.Audio8
                     provider.GetRequiredService<Audio8Persistence>()))
                 .AddSingleton<Audio8SearchService>()
                 .AddSingleton<Audio8Reserve>()
+                .AddSingleton<Audio8Db>()
+                .AddSingleton<Audio8SpotifyService>()
                 .AddSingleton<Audio8Interactions>()
                 .AddSingleton<Audio8VoteService>()
                 .AddSingleton(provider => new Audio8Runtime(
@@ -383,7 +452,8 @@ namespace sblngavnav6.Audio8
                     provider.GetRequiredService<Audio8Service>(),
                     provider.GetRequiredService<Audio8Interactions>(),
                     provider.GetRequiredService<Audio8StatsTracker>(),
-                    provider.GetRequiredService<Audio8Persistence>()));
+                    provider.GetRequiredService<Audio8Persistence>(),
+                    provider.GetRequiredService<Audio8Db>()));
         }
     }
 

@@ -40,6 +40,7 @@ namespace sblngavnav6.Audio8
         private readonly ConcurrentDictionary<ulong, string> _searchPrefixes = new();
         private readonly ConcurrentDictionary<ulong, List<Audio8RecentPlaylist>> _recentPlaylists = new();
         private readonly ConcurrentDictionary<ulong, byte> _voluntaryLeaves = new();
+        private readonly ConcurrentDictionary<ulong, int> _ghostTicks = new();
 
         private CancellationTokenSource _cleanupCts;
         private Task _cleanupTask = Task.CompletedTask;
@@ -137,6 +138,14 @@ namespace sblngavnav6.Audio8
             return player is not null && player.State is not PlayerState.Destroyed;
         }
 
+        public bool IsBotInVoice(ulong guildId)
+        {
+            if (_client.GetGuild(guildId) is not { IsConnected: true } guild)
+                return true;
+
+            return guild.CurrentUser?.VoiceChannel is not null;
+        }
+
         public async ValueTask<Audio8Player> JoinAsync(
             IVoiceChannel voiceChannel,
             ulong textChannelId,
@@ -145,8 +154,13 @@ namespace sblngavnav6.Audio8
             var existing = GetPlayer(voiceChannel.GuildId);
             if (existing is not null)
             {
-                existing.TextChannelId = textChannelId;
-                return existing;
+                if (existing.State is not PlayerState.Destroyed && IsBotInVoice(voiceChannel.GuildId))
+                {
+                    existing.TextChannelId = textChannelId;
+                    return existing;
+                }
+
+                await DestroyPlayerAsync(existing).ConfigureAwait(false);
             }
 
             var options = new Audio8PlayerOptions
@@ -183,11 +197,42 @@ namespace sblngavnav6.Audio8
             var player = GetPlayer(guildId);
 
             _states.DropGuild(guildId);
+            _ghostTicks.TryRemove(guildId, out _);
 
             if (player is null)
                 return;
 
             await ClearPanelsAsync(player).ConfigureAwait(false);
+
+            try
+            {
+                if (player.State is not PlayerState.Destroyed)
+                    await player.DisconnectAsync().ConfigureAwait(false);
+                await player.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Сброс плеера после вылета g={guildId}: {ex.Message}");
+            }
+        }
+
+        private async Task DestroyPlayerAsync(Audio8Player player)
+        {
+            var guildId = player.GuildId;
+            _states.DropGuild(guildId);
+            _ghostTicks.TryRemove(guildId, out _);
+            await ClearPanelsAsync(player).ConfigureAwait(false);
+
+            try
+            {
+                if (player.State is not PlayerState.Destroyed)
+                    await player.DisconnectAsync().ConfigureAwait(false);
+                await player.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Сброс устаревшего плеера g={guildId}: {ex.Message}");
+            }
         }
 
         public async Task LeaveAsync(ulong guildId, CancellationToken cancellationToken = default)
@@ -197,6 +242,7 @@ namespace sblngavnav6.Audio8
 
             _voluntaryLeaves[guildId] = 0;
             _states.DropGuild(guildId);
+            _ghostTicks.TryRemove(guildId, out _);
             await ClearPanelsAsync(player).ConfigureAwait(false);
 
             try
@@ -685,6 +731,40 @@ namespace sblngavnav6.Audio8
             }
         }
 
+        internal async Task CleanupGhostPlayersAsync(CancellationToken cancellationToken = default)
+        {
+            var players = _audio.Players.Players.OfType<Audio8Player>().ToArray();
+            var activeGuilds = new HashSet<ulong>(players.Length);
+
+            foreach (var player in players)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                activeGuilds.Add(player.GuildId);
+
+                if (player.State is PlayerState.Destroyed || IsBotInVoice(player.GuildId))
+                {
+                    _ghostTicks.TryRemove(player.GuildId, out _);
+                    continue;
+                }
+
+                var missed = _ghostTicks.AddOrUpdate(player.GuildId, 1, (_, count) => count + 1);
+                if (missed < 2)
+                    continue;
+
+                await LoggingService.LogWarningAsync(
+                    Audio8Constants.LogSource,
+                    $"Плеер-призрак: бот не в войсе, сбрасываю g={player.GuildId}").ConfigureAwait(false);
+
+                await HandleKickedAsync(player.GuildId).ConfigureAwait(false);
+            }
+
+            foreach (var guildId in _ghostTicks.Keys.ToArray())
+            {
+                if (!activeGuilds.Contains(guildId))
+                    _ghostTicks.TryRemove(guildId, out _);
+            }
+        }
+
         internal Audio8StatsContext BuildStatsContext()
         {
             var players = _audio.Players.Players.OfType<Audio8Player>().ToArray();
@@ -859,6 +939,18 @@ namespace sblngavnav6.Audio8
         public ITextChannel ResolveTextChannel(Audio8Player player) =>
             player.TextChannelId != 0 && _client.GetChannel(player.TextChannelId) is ITextChannel channel ? channel : null;
 
+        public IReadOnlyList<ulong> GetVoiceListenerIds(ulong guildId)
+        {
+            var channel = _client.GetGuild(guildId)?.CurrentUser?.VoiceChannel;
+            if (channel is null)
+                return [];
+
+            return channel.ConnectedUsers
+                .Where(user => !user.IsBot)
+                .Select(user => user.Id)
+                .ToArray();
+        }
+
         public async ValueTask DisposeAsync()
         {
             try { await StopCleanupAsync(); }
@@ -951,6 +1043,7 @@ namespace sblngavnav6.Audio8
         public static readonly TimeSpan ReconnectLogInterval = TimeSpan.FromSeconds(30);
         public static readonly TimeSpan PositionRefreshInterval = TimeSpan.FromMinutes(1);
         public static readonly TimeSpan SnapshotInterval = TimeSpan.FromSeconds(20);
+        public static readonly TimeSpan StatsFlushInterval = TimeSpan.FromMinutes(5);
         public static readonly TimeSpan OverrunTolerance = TimeSpan.FromSeconds(15);
         public static readonly TimeSpan SuspiciousDuration = TimeSpan.FromHours(12);
         public static readonly TimeSpan StateCleanupInterval = TimeSpan.FromMinutes(5);
@@ -969,6 +1062,7 @@ namespace sblngavnav6.Audio8
         public const string EmojiPrevious = "⏮️";
         public const string EmojiPause = "⏸️";
         public const string EmojiResume = "▶️";
+        public const string EmojiLike = "❤️";
         public static readonly string[] EmojiNumbers = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"];
     }
 }
