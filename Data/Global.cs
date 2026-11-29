@@ -90,6 +90,11 @@ namespace sblngavnav6.Data
                 public static readonly string lavaAudioPath =
                     Environment.GetEnvironmentVariable("SBLN_AUDIO_DIR_LAVA") ?? Str("Lava:AudioPath");
 
+                public static readonly string audioBase = Str("Lava:Database", Str("Spotify:Database", "sbln_audio"));
+                public static readonly string spotifyClientId = Str("Spotify:ClientId");
+                public static readonly string spotifyClientSecret = Str("Spotify:ClientSecret");
+                public static readonly string spotifyRefreshToken = Str("Spotify:RefreshToken");
+
                 public static readonly string ppmImapHost = Str("Mail:MailImapHost", "127.0.0.1");
                 public static readonly int ppmImapPort = Int("Mail:MailImapPort", 993);
                 public static readonly bool ppmImapAllowInvalidCert = Bool("Mail:MailImapAllowInvalidCert", true);

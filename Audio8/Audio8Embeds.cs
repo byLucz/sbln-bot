@@ -334,5 +334,103 @@ namespace sblngavnav6.Audio8
                 Color = Color.Purple,
                 Footer = $"powered by {EmbedHandler.AudioEngine}"
             });
+
+        public static Task<Embed> GuildStats(
+            string guildName,
+            string periodLabel,
+            Audio8GuildStats stats,
+            Func<ulong, string> userName)
+        {
+            var fields = new List<EmbedFieldSpec>
+            {
+                new("📊 Итого",
+                    $"треков: **{stats.TotalPlays}** (уникальных: **{stats.UniqueTracks}**)\n" +
+                    $"время: **{FormatStatDuration(stats.TotalDurationMs)}**")
+            };
+
+            if (stats.TopTracks.Count > 0)
+            {
+                var lines = stats.TopTracks.Select((t, i) =>
+                {
+                    var label = string.IsNullOrWhiteSpace(t.Author)
+                        ? Truncate(t.Title, 55)
+                        : $"{Truncate(t.Title, 40)} - {Truncate(t.Author, 25)}";
+                    return $"{i + 1}. **{label}** ({t.Plays})";
+                });
+                fields.Add(new EmbedFieldSpec("🎵 Топ треков", string.Join("\n", lines)));
+            }
+
+            if (stats.TopAuthors.Count > 0)
+            {
+                var lines = stats.TopAuthors.Select((a, i) =>
+                    $"{i + 1}. **{Truncate(a.Author, 45)}** ({a.Plays})");
+                fields.Add(new EmbedFieldSpec("👤 Популярные авторы", string.Join("\n", lines), true));
+            }
+
+            if (stats.TopListeners.Count > 0)
+            {
+                var lines = stats.TopListeners.Select((l, i) =>
+                    $"{i + 1}. **{Truncate(userName(l.UserId), 28)}** - {l.Plays} ({FormatStatDuration(l.DurationMs)})");
+                fields.Add(new EmbedFieldSpec("🎧 Главные слушатели", string.Join("\n", lines), true));
+            }
+
+            return EmbedHandler.BuildAsync(new EmbedSpec
+            {
+                Title = $"{EmbedHandler.MusicFooter}, статистика",
+                Description = $"**{guildName}** ({periodLabel})",
+                Color = Color.Purple,
+                Fields = fields,
+                Footer = $"powered by {EmbedHandler.AudioEngine}"
+            });
+        }
+
+        public static Task<Embed> UserStats(string displayName, string periodLabel, Audio8UserStats stats)
+        {
+            var fields = new List<EmbedFieldSpec>
+            {
+                new("📊 Итого",
+                    $"треков: **{stats.TotalPlays}** (уникальных: **{stats.UniqueTracks}**)\n" +
+                    $"время: **{FormatStatDuration(stats.TotalDurationMs)}**")
+            };
+
+            if (stats.TopTracks.Count > 0)
+            {
+                var lines = stats.TopTracks.Select((t, i) =>
+                {
+                    var label = string.IsNullOrWhiteSpace(t.Author)
+                        ? Truncate(t.Title, 55)
+                        : $"{Truncate(t.Title, 40)} - {Truncate(t.Author, 25)}";
+                    return $"{i + 1}. **{label}** ({t.Plays})";
+                });
+                fields.Add(new EmbedFieldSpec("🎵 Любимые треки", string.Join("\n", lines)));
+            }
+
+            if (stats.TopAuthors.Count > 0)
+            {
+                var lines = stats.TopAuthors.Select((a, i) =>
+                    $"{i + 1}. **{Truncate(a.Author, 45)}** ({a.Plays})");
+                fields.Add(new EmbedFieldSpec("👤 Кого слушает чаще", string.Join("\n", lines)));
+            }
+
+            return EmbedHandler.BuildAsync(new EmbedSpec
+            {
+                Title = $"{EmbedHandler.MusicFooter}, статистика",
+                Description = $"**{displayName}** ({periodLabel})",
+                Color = Color.Purple,
+                Fields = fields,
+                Footer = $"powered by {EmbedHandler.AudioEngine}"
+            });
+        }
+
+        private static string FormatStatDuration(long durationMs)
+        {
+            if (durationMs <= 0)
+                return "0м";
+
+            var ts = TimeSpan.FromMilliseconds(durationMs);
+            return ts.TotalHours >= 1
+                ? $"{(int)ts.TotalHours}ч {ts.Minutes}м"
+                : $"{Math.Max(1, (int)Math.Round(ts.TotalMinutes))}м";
+        }
     }
 }

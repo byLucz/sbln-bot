@@ -1,5 +1,6 @@
 ﻿using Discord;
 using Discord.Commands;
+using Discord.Net;
 using Lavalink4NET.Players;
 using Lavalink4NET.Rest.Entities.Tracks;
 using sblngavnav6.Common;
@@ -22,6 +23,8 @@ namespace sblngavnav6.Audio8
         private readonly Audio8SearchService _search;
         private readonly Audio8Reserve _reserve;
         private readonly Audio8VoteService _vote;
+        private readonly Audio8SpotifyService _spotify;
+        private readonly Audio8Db _db;
         private readonly IHttpClientFactory _httpClientFactory;
 
         internal Audio8Commands(
@@ -29,31 +32,49 @@ namespace sblngavnav6.Audio8
             Audio8SearchService search,
             Audio8Reserve reserve,
             Audio8VoteService vote,
+            Audio8SpotifyService spotify,
+            Audio8Db db,
             IHttpClientFactory httpClientFactory)
         {
             _service = service;
             _search = search;
             _reserve = reserve;
             _vote = vote;
+            _spotify = spotify;
+            _db = db;
             _httpClientFactory = httpClientFactory;
         }
 
+        private static readonly string[] AudioExtensions =
+            [".mp3", ".ogg", ".opus", ".wav", ".flac", ".m4a", ".aac", ".webm", ".mp4", ".mov"];
+
         [Command("играй")]
         [Alias("и")]
-        public async Task PlayAsync([Remainder] string searchQuery)
+        public async Task PlayAsync([Remainder] string searchQuery = null)
         {
+            (string Url, string Title, string Author)? attachment = null;
+            Audio8QueryPlan query;
+
             if (string.IsNullOrWhiteSpace(searchQuery))
             {
-                await ReplyAsync("напиши нормально запрос бро");
-                return;
+                attachment = await ResolveAudioAttachmentAsync();
+                if (attachment is null)
+                {
+                    await ReplyAsync("напиши запрос или прикрепи аудиофайл (можно реплаем на голосовое)");
+                    return;
+                }
+
+                query = new Audio8QueryPlan(attachment.Value.Url, 0, null, null);
             }
-
-            var query = Audio8Query.Normalize(searchQuery, _service.GetSearchPrefix(Context.Guild.Id));
-
-            if (!Audio8Query.IsAllowedUrl(query.Identifier))
+            else
             {
-                await ReplyAsync(embed: await Audio8Embeds.Error("играй", "такие ссылки не поддерживаются, только YouTube, SoundCloud и Spotify"));
-                return;
+                query = Audio8Query.Normalize(searchQuery, _service.GetSearchPrefix(Context.Guild.Id));
+
+                if (!Audio8Query.IsAllowedUrl(query.Identifier))
+                {
+                    await ReplyAsync(embed: await Audio8Embeds.Error("играй", "такие ссылки не поддерживаются, только YouTube, SoundCloud, Spotify и вложения Discord"));
+                    return;
+                }
             }
 
             var player = await EnsurePlayerAsync();
@@ -100,7 +121,8 @@ namespace sblngavnav6.Audio8
 
             if (!result.HasMatches)
             {
-                LastMissed[Context.Guild.Id] = searchQuery.Trim();
+                if (!string.IsNullOrWhiteSpace(searchQuery))
+                    LastMissed[Context.Guild.Id] = searchQuery.Trim();
 
                 if (Context.Channel is ITextChannel textChannel &&
                     await _search.TryRecoverAsync(Context.Guild.Id, textChannel, Context.User.Id, query.Identifier, result))
@@ -112,6 +134,18 @@ namespace sblngavnav6.Audio8
                     ? $"ничего не нашлось по запросу..., попробуй `{Global.Vars.Cfg.pref1.Trim()} резерв`"
                     : "ничего не нашлось по запросу..."));
                 return;
+            }
+
+            if (attachment is not null && !result.IsPlaylist && result.Track is { } loaded)
+            {
+                var title = string.IsNullOrWhiteSpace(loaded.Title) || loaded.Title.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase)
+                    ? attachment.Value.Title
+                    : loaded.Title;
+                var author = string.IsNullOrWhiteSpace(loaded.Author) || loaded.Author.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase)
+                    ? attachment.Value.Author
+                    : loaded.Author;
+
+                result = TrackLoadResult.CreateTrack(loaded with { Title = title, Author = author });
             }
 
             var outcome = await _service.EnqueueAsync(player, result, query);
@@ -501,16 +535,65 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            if (!TryParseTimecode(timecode, out var position))
+            var current = player.Position?.Position ?? TimeSpan.Zero;
+            if (!TryParseSeek(timecode, current, out var position))
             {
-                await ReplyAsync(embed: await Audio8Embeds.Error("перейти", "формат `мм:сс` или `чч:мм:сс`"));
+                await ReplyAsync(embed: await Audio8Embeds.Error("перейти", "формат `мм:сс`, `чч:мм:сс` или сдвиг `+30` / `-15` / `+1:30`"));
                 return;
             }
 
             position = TimeSpan.FromTicks(Math.Clamp(position.Ticks, 0, player.CurrentTrack.Duration.Ticks));
+            var icon = position < current ? "⏪" : "⏩";
 
             await player.SeekAsync(position);
-            await ReplyAsync(embed: await Audio8Embeds.Info("перейти", $"⏩ Перемотал на **{position:hh\\:mm\\:ss}**"));
+            await ReplyAsync(embed: await Audio8Embeds.Info("перейти", $"{icon} Перемотал на **{position:hh\\:mm\\:ss}**"));
+        }
+
+        private async Task<(string Url, string Title, string Author)?> ResolveAudioAttachmentAsync()
+        {
+            if (FindAudioAttachment(Context.Message) is { } own)
+                return own;
+
+            if (Context.Message.ReferencedMessage is { } referenced && FindAudioAttachment(referenced) is { } reply)
+                return reply;
+
+            if (Context.Message.Reference?.MessageId.IsSpecified == true)
+            {
+                try
+                {
+                    var fetched = await Context.Channel.GetMessageAsync(Context.Message.Reference.MessageId.Value);
+                    if (fetched is not null && FindAudioAttachment(fetched) is { } loaded)
+                        return loaded;
+                }
+                catch (Exception ex) when (ex is HttpException or TimeoutException) { }
+            }
+
+            return null;
+        }
+
+        private static (string Url, string Title, string Author)? FindAudioAttachment(IMessage message)
+        {
+            var file = message?.Attachments.FirstOrDefault(item =>
+                Uri.TryCreate(item.Url, UriKind.Absolute, out var uri)
+                && uri.Scheme == Uri.UriSchemeHttps
+                && (item.ContentType?.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) == true
+                    || AudioExtensions.Contains(Path.GetExtension(item.Filename), StringComparer.OrdinalIgnoreCase)));
+
+            if (file is null)
+                return null;
+
+            var title = file.Filename.Equals("voice-message.ogg", StringComparison.OrdinalIgnoreCase)
+                ? "Голосовое сообщение"
+                : Path.GetFileNameWithoutExtension(file.Filename);
+
+            if (string.IsNullOrWhiteSpace(title))
+                title = "Аудио из Discord";
+
+            var author = message.Author is IGuildUser member
+                ? member.DisplayName
+                : message.Author?.Username ?? "Discord";
+
+            return (file.Url, title, author);
         }
 
         [Command("голосование")]
@@ -562,6 +645,120 @@ namespace sblngavnav6.Audio8
             await ReplyAsync(embed: embed.ToEmbedBuilder()
                 .AddField("🔁 Резерв (yt-dlp)", await _reserve.StatusAsync(), true)
                 .Build());
+        }
+
+        [Command("лайки")]
+        [Alias("мои", "любимые")]
+        public async Task LikesAsync()
+        {
+            if (!Audio8SpotifyService.Configured)
+            {
+                await ReplyAsync(embed: await Audio8Embeds.Error("лайки", "лайки Spotify не настроены"));
+                return;
+            }
+
+            var playlist = await _spotify.GetUserPlaylistAsync(Context.User.Id);
+            if (playlist is null)
+            {
+                await ReplyAsync(embed: await Audio8Embeds.Accent("лайки",
+                    "у тебя пока нет плейлиста лайков - раскрой меню ℹ️ под играющим треком и нажми ❤️"));
+                return;
+            }
+
+            var name = Context.User is IGuildUser member ? member.DisplayName : Context.User.Username;
+            await _service.SendWithControlsAsync(
+                Context.Channel,
+                await Audio8Embeds.Accent("лайки",
+                    $"❤️ **[Плейлист {name}]({playlist.Value.PlaylistUrl})**\nТреков в плейлисте: **{playlist.Value.Count}**"),
+                Audio8Controls.LikesCard(playlist.Value.PlaylistUrl, Context.User.Id));
+        }
+
+        [Command("музстат")]
+        [Alias("мстат", "музтоп")]
+        public async Task MusicStatsAsync([Remainder] string arg = null)
+        {
+            if (!Audio8Db.Configured)
+            {
+                await ReplyAsync(embed: await Audio8Embeds.Error("статистика", "база статистики Audio8 не настроена"));
+                return;
+            }
+
+            var (sinceUtc, periodLabel, targetUser) = ParseStatsQuery(arg);
+
+            try
+            {
+                if (targetUser is not null)
+                {
+                    var userStats = await _db.GetUserStatsAsync(Context.Guild.Id, targetUser.Id, sinceUtc);
+                    if (userStats.TotalPlays == 0)
+                    {
+                        await ReplyAsync(embed: await Audio8Embeds.Accent("статистика", $"за период «{periodLabel}» прослушиваний нет"));
+                        return;
+                    }
+
+                    var userLabel = targetUser is IGuildUser gu ? gu.DisplayName : targetUser.Username;
+                    await ReplyAsync(embed: await Audio8Embeds.UserStats(userLabel, periodLabel, userStats));
+                    return;
+                }
+
+                var guildStats = await _db.GetGuildStatsAsync(Context.Guild.Id, sinceUtc);
+                if (guildStats.TotalPlays == 0)
+                {
+                    await ReplyAsync(embed: await Audio8Embeds.Accent("статистика", $"за период «{periodLabel}» прослушиваний нет"));
+                    return;
+                }
+
+                await ReplyAsync(embed: await Audio8Embeds.GuildStats(
+                    Context.Guild.Name,
+                    periodLabel,
+                    guildStats,
+                    id => Context.Guild.GetUser(id)?.DisplayName ?? $"<@{id}>"));
+            }
+            catch (Exception ex)
+            {
+                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Не удалось получить музстат g={Context.Guild.Id}: {ex.Message}");
+                await ReplyAsync(embed: await Audio8Embeds.Error("статистика", "не удалось прочитать статистику из БД"));
+            }
+        }
+
+        private (DateTime? SinceUtc, string PeriodLabel, IUser TargetUser) ParseStatsQuery(string arg)
+        {
+            DateTime? sinceUtc = null;
+            var periodLabel = "за всё время";
+            IUser targetUser = Context.Message.MentionedUsers.FirstOrDefault();
+
+            if (string.IsNullOrWhiteSpace(arg))
+                return (sinceUtc, periodLabel, targetUser);
+
+            foreach (var raw in arg.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var token = raw.ToLowerInvariant();
+                if (token is "1д" or "день" or "24ч" or "1d")
+                {
+                    sinceUtc = DateTime.UtcNow.AddDays(-1);
+                    periodLabel = "за 24 часа";
+                }
+                else if (token is "7д" or "неделя" or "7d")
+                {
+                    sinceUtc = DateTime.UtcNow.AddDays(-7);
+                    periodLabel = "за 7 дней";
+                }
+                else if (token is "30д" or "месяц" or "30d")
+                {
+                    sinceUtc = DateTime.UtcNow.AddDays(-30);
+                    periodLabel = "за 30 дней";
+                }
+                else if (token is "я" or "me")
+                {
+                    targetUser ??= Context.User;
+                }
+                else if (targetUser is null && ulong.TryParse(token, out var userId))
+                {
+                    targetUser = Context.Guild.GetUser(userId) ?? Context.Client.GetUser(userId);
+                }
+            }
+
+            return (sinceUtc, periodLabel, targetUser);
         }
 
         private async Task<Audio8Player> EnsurePlayerAsync(bool allowDuringVote = false)

@@ -40,7 +40,7 @@ namespace sblngavnav6.Audio8
 
             if (!string.IsNullOrWhiteSpace(rawText))
             {
-                var picks = await CollectPicksAsync(rawText, cancellationToken).ConfigureAwait(false);
+                var picks = await CollectPicksAsync(rawText, failedSource: null, cancellationToken).ConfigureAwait(false);
 
                 if (await PresentAsync(guildId, channel, requestedByUserId, picks, "бро, там не нашел, но есть интересное здесь:").ConfigureAwait(false))
                     return true;
@@ -67,7 +67,7 @@ namespace sblngavnav6.Audio8
             if (string.IsNullOrWhiteSpace(rawText))
                 return false;
 
-            var picks = await CollectPicksAsync(rawText, cancellationToken).ConfigureAwait(false);
+            var picks = await CollectPicksAsync(rawText, failed.SourceName, cancellationToken).ConfigureAwait(false);
             var failedKey = Audio8Service.TrackKey(failed);
 
             picks.RemoveAll(track => Audio8Service.TrackKey(track) == failedKey);
@@ -97,13 +97,20 @@ namespace sblngavnav6.Audio8
         private static string FailureReason(TrackLoadResult result) =>
             Audio8Embeds.DescribeFailure(result.Exception?.Message);
 
-        private async Task<List<LavalinkTrack>> CollectPicksAsync(string rawText, CancellationToken cancellationToken)
+        private async Task<List<LavalinkTrack>> CollectPicksAsync(string rawText, string failedSource, CancellationToken cancellationToken)
         {
             var picks = new List<LavalinkTrack>(Audio8Constants.MaxSearchPicks);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            var sources = Audio8Query.Fallbacks
-                .Select(fallback => _service.LoadFirstAsync(fallback.Prefix + rawText, cancellationToken));
+            IEnumerable<string> prefixes = failedSource?.Trim().ToLowerInvariant() switch
+            {
+                "spotify" => [Audio8Query.SoundCloudPrefix, Audio8Query.YouTubePrefix],
+                "youtube" => [Audio8Query.SoundCloudPrefix, Audio8Query.SpotifyPrefix, Audio8Query.YouTubePrefix],
+                _ => Audio8Query.Fallbacks.Select(fallback => fallback.Prefix)
+            };
+
+            var sources = prefixes
+                .Select(prefix => _service.LoadFirstAsync(prefix + rawText, cancellationToken));
 
             Absorb(await Task.WhenAll(sources).ConfigureAwait(false));
 

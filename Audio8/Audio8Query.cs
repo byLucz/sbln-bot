@@ -68,6 +68,7 @@ namespace sblngavnav6.Audio8
                 if (host.Contains("youtu")) return ("YouTube", true);
                 if (host.Contains("soundcloud")) return ("SoundCloud", true);
                 if (host.Contains("spotify")) return ("Spotify", true);
+                if (host is "cdn.discordapp.com" or "media.discordapp.net") return ("Discord", true);
                 return ("ссылка", true);
             }
 
@@ -271,7 +272,7 @@ namespace sblngavnav6.Audio8
             listId.Equals("WL", StringComparison.OrdinalIgnoreCase);
 
         private static readonly string[] AllowedHosts =
-            ["youtube.com", "youtu.be", "soundcloud.com", "spotify.com", "spotify.link"];
+            ["youtube.com", "youtu.be", "soundcloud.com", "spotify.com", "spotify.link", "cdn.discordapp.com", "media.discordapp.net"];
 
         public static bool IsAllowedUrl(string identifier)
         {

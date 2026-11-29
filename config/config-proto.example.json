@@ -41,12 +41,18 @@
     "AgentToken": ""
   },
   "Lava": {
+    "Database": "sbln_audio_proto",
     "LavaHost": "host.docker.internal",
     "LavaPort": "2333",
     "LavaPass": "youshallnotpass",
     "AudioPath": "",
     "YtAgent": "",
     "YtAgentPort": "8688"
+  },
+  "Spotify": {
+    "ClientId": "",
+    "ClientSecret": "",
+    "RefreshToken": ""
   },
   "Mail": {
     "MailImapHost": "host.docker.internal",
