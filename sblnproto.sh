@@ -58,14 +58,19 @@ case "$cmd" in
     network=$(bash "$HELPER" network "$PCONFIG")
     echo "Сеть proto: $network (конфиг: $PCONFIG)"
     bash "$HELPER" build "$PROTO" proto
-    docker rm -f "$PBOT" >/dev/null 2>&1 || true
+    if docker inspect "$PBOT" >/dev/null 2>&1; then
+      docker stop -t 30 "$PBOT" >/dev/null 2>&1 || true
+      docker rm "$PBOT" >/dev/null 2>&1 || true
+    fi
     (cd "$PROTO" && docker compose --project-name sbln-proto up -d --no-build --force-recreate)
     bash "$HELPER" wait "$PBOT"
+    bash "$HELPER" prune
     echo 'Proto запущен. Production-контейнер не перезапускался.'
     ;;
   down)
-    docker rm -f "$PBOT" >/dev/null 2>&1 || true
-    docker image rm sbln-bot:proto >/dev/null 2>&1 || true
+    docker stop -t 30 "$PBOT" >/dev/null 2>&1 || true
+    docker rm "$PBOT" >/dev/null 2>&1 || true
+    docker image rm sbln-bot:proto sbln-bot:proto-prev >/dev/null 2>&1 || true
     echo 'Proto остановлен, контейнер и образ удалены.'
     ;;
   start) docker start "$PBOT"; bash "$HELPER" wait "$PBOT" ;;

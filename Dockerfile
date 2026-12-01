@@ -31,6 +31,10 @@ RUN --mount=type=cache,id=sbln-nuget,target=/root/.nuget/packages \
 FROM mcr.microsoft.com/dotnet/runtime:10.0.15-noble AS runtime
 WORKDIR /app
 
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_EnableDiagnostics=0 \
+    DOTNET_GCHeapHardLimitPercent=75
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg tzdata \
