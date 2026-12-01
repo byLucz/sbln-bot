@@ -193,9 +193,15 @@ namespace sblngavnav6.Common
 
             public static string Truncate(string s, int max)
             {
-                if (string.IsNullOrEmpty(s)) return s ?? "";
+                if (max <= 0 || string.IsNullOrEmpty(s)) return "";
                 s = s.Replace("\r", "");
-                return s.Length <= max ? s : s.Substring(0, Math.Max(0, max - 1)) + "…";
+                if (s.Length <= max) return s;
+
+                var cut = max - 1;
+                if (cut > 0 && char.IsHighSurrogate(s[cut - 1]))
+                    cut--;
+
+                return cut > 0 ? s[..cut] + "…" : "…";
             }
 
             public static string StripEmoji(string? s)
@@ -215,20 +221,46 @@ namespace sblngavnav6.Common
             public static string CollapseSpaces(string s)
             {
                 if (string.IsNullOrEmpty(s)) return s ?? "";
-                while (s.Contains("  ", StringComparison.Ordinal))
-                    s = s.Replace("  ", " ");
-                return s.Trim();
+
+                var sb = new System.Text.StringBuilder(s.Length);
+                var prevSpace = true;
+
+                foreach (var ch in s)
+                {
+                    if (char.IsWhiteSpace(ch))
+                    {
+                        if (!prevSpace)
+                        {
+                            sb.Append(' ');
+                            prevSpace = true;
+                        }
+                    }
+                    else
+                    {
+                        sb.Append(ch);
+                        prevSpace = false;
+                    }
+                }
+
+                if (sb.Length > 0 && sb[^1] == ' ')
+                    sb.Length--;
+
+                return sb.ToString();
             }
 
             public static string TrackLink(string? title, string? url)
             {
                 var label = HasVisible(title) ? title.Trim() : "Без названия..";
                 label = label.Replace("[", "(").Replace("]", ")");
-                return HasVisible(url) ? $"[{label}]({url.Trim()})" : label;
+                if (!HasVisible(url)) return label;
+                var safeUrl = url.Trim().Replace(" ", "%20").Replace("(", "%28").Replace(")", "%29");
+                return $"[{label}]({safeUrl})";
             }
 
             private static readonly System.Text.RegularExpressions.Regex TrackSeparatorRegex =
-                new(@"(?:\s+[-–—|]\s+|\s*[–—]\s*|:\s+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+                new(@"(?:\s+[-–—|]\s+|\s*[–—]\s*|:\s+)",
+                    System.Text.RegularExpressions.RegexOptions.Compiled,
+                    TimeSpan.FromMilliseconds(100));
 
             public static string TrackLabel(string? author, string? title, string? url, int maxAuthor = 0, int maxTitle = 0)
             {
@@ -240,26 +272,33 @@ namespace sblngavnav6.Common
 
                 var t = HasVisible(title) ? CollapseSpaces(title) : null;
 
-                if (a is not null && t is not null && TrackSeparatorRegex.Matches(t) is { Count: > 0 } matches)
+                if (a is not null && t is not null && t.Length <= 500)
                 {
-                    var ca = Compact(a);
-                    if (ca.Length > 0)
+                    try
                     {
-                        var (l, r) = SplitPart(t, matches[0]);
-                        var cl = HasVisible(l) && HasVisible(r) ? Compact(l) : "";
+                        if (TrackSeparatorRegex.Matches(t) is { Count: > 0 } matches)
+                        {
+                            var ca = Compact(a);
+                            if (ca.Length > 0)
+                            {
+                                var (l, r) = SplitPart(t, matches[0]);
+                                var cl = HasVisible(l) && HasVisible(r) ? Compact(l) : "";
 
-                        if (cl.Length > 0 && (cl == ca || HasToken(l, a) || (cl.Length >= 3 && ca.Length > cl.Length && ca.StartsWith(cl, StringComparison.Ordinal) && cl.Length * 2 >= ca.Length)))
-                        {
-                            a = cl == ca ? a : l;
-                            t = r;
-                        }
-                        else
-                        {
-                            var (tl, tr) = matches.Count > 1 || cl.Length == 0 ? SplitPart(t, matches[^1]) : (l, r);
-                            if (HasVisible(tl) && HasVisible(tr) && Compact(tr) == ca)
-                                t = tl;
+                                if (cl.Length > 0 && (cl == ca || HasToken(l, a) || (cl.Length >= 3 && ca.Length > cl.Length && ca.StartsWith(cl, StringComparison.Ordinal) && cl.Length * 2 >= ca.Length)))
+                                {
+                                    a = cl == ca ? a : l;
+                                    t = r;
+                                }
+                                else
+                                {
+                                    var (tl, tr) = matches.Count > 1 || cl.Length == 0 ? SplitPart(t, matches[^1]) : (l, r);
+                                    if (HasVisible(tl) && HasVisible(tr) && Compact(tr) == ca)
+                                        t = tl;
+                                }
+                            }
                         }
                     }
+                    catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { }
                 }
 
                 if (maxAuthor > 0 && a is not null) a = Truncate(a, maxAuthor);
@@ -427,6 +466,7 @@ namespace sblngavnav6.Common
             public sealed record ApiResponse(bool Ok, System.Net.HttpStatusCode? Status, string Body, string Error)
             {
                 public HttpRequestError? Failure { get; init; }
+                public TimeSpan? RetryAfter { get; init; }
 
                 public static ApiResponse Fail(string error) => new(false, null, null, error);
             }
@@ -462,11 +502,22 @@ namespace sblngavnav6.Common
                     using var response = await client.SendAsync(request, cts.Token).ConfigureAwait(false);
                     var body = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
 
+                    TimeSpan? retryAfter = null;
+                    if (response.Headers.RetryAfter is { } header)
+                    {
+                        var delta = header.Delta ?? (header.Date is { } dt ? dt - DateTimeOffset.UtcNow : null);
+                        if (delta.HasValue)
+                            retryAfter = delta.Value < TimeSpan.Zero ? TimeSpan.Zero : delta.Value;
+                    }
+
                     return new ApiResponse(
                         response.IsSuccessStatusCode,
                         response.StatusCode,
                         body,
-                        response.IsSuccessStatusCode ? null : $"HTTP {(int)response.StatusCode}");
+                        response.IsSuccessStatusCode ? null : $"HTTP {(int)response.StatusCode}")
+                    {
+                        RetryAfter = retryAfter
+                    };
                 }
                 catch (HttpRequestException ex)
                 {
@@ -618,7 +669,7 @@ namespace sblngavnav6.Common
                 if (!int.TryParse(parts[offset], out minutes) || !int.TryParse(parts[offset + 1], out seconds))
                     return false;
 
-                if (hours < 0 || minutes is < 0 or > 59 || seconds is < 0 or > 59)
+                if (hours is < 0 or > 9999 || minutes is < 0 or > 59 || seconds is < 0 or > 59)
                     return false;
 
                 result = new TimeSpan(hours, minutes, seconds);
@@ -647,7 +698,7 @@ namespace sblngavnav6.Common
                     }
                     else if (rest.EndsWith('м') || rest.EndsWith('m') || rest.EndsWith('М') || rest.EndsWith('M'))
                     {
-                        if (!int.TryParse(rest[..^1].Trim(), out var mins) || mins < 0)
+                        if (!int.TryParse(rest[..^1].Trim(), out var mins) || mins is < 0 or > 600_000)
                             return false;
                         delta = TimeSpan.FromMinutes(mins);
                     }
@@ -656,12 +707,16 @@ namespace sblngavnav6.Common
                         var secPart = rest.EndsWith('с') || rest.EndsWith('s') || rest.EndsWith('С') || rest.EndsWith('S')
                             ? rest[..^1].Trim()
                             : rest;
-                        if (!int.TryParse(secPart, out var secs) || secs < 0)
+                        if (!int.TryParse(secPart, out var secs) || secs is < 0 or > 36_000_000)
                             return false;
                         delta = TimeSpan.FromSeconds(secs);
                     }
 
-                    result = current + (sign > 0 ? delta : -delta);
+                    var targetTicks = sign > 0
+                        ? (current.Ticks > TimeSpan.MaxValue.Ticks - delta.Ticks ? TimeSpan.MaxValue.Ticks : current.Ticks + delta.Ticks)
+                        : Math.Max(0, current.Ticks - delta.Ticks);
+
+                    result = TimeSpan.FromTicks(targetTicks);
                     return true;
                 }
 

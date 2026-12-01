@@ -129,10 +129,20 @@ namespace sblngavnav6.Common
 
         private static string Fit(string value, int limit)
         {
-            if (string.IsNullOrEmpty(value) || value.Length <= limit)
+            if (limit <= 0 || string.IsNullOrEmpty(value))
+                return string.Empty;
+
+            if (value.Length <= limit)
                 return value;
 
-            return limit <= 1 ? value[..limit] : value[..(limit - 1)] + "…";
+            if (limit == 1)
+                return char.IsHighSurrogate(value[0]) ? string.Empty : value[..1];
+
+            var cut = limit - 1;
+            if (cut > 0 && char.IsHighSurrogate(value[cut - 1]))
+                cut--;
+
+            return cut > 0 ? value[..cut] + "…" : "…";
         }
 
         public static string Link(string url)
