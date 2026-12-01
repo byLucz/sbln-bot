@@ -12,13 +12,15 @@ namespace sblngavnav6.Audio8
         LavalinkTrack Track,
         TimeSpan Position,
         TrackRepeatMode RepeatMode,
-        IReadOnlyList<ITrackQueueItem> Queue);
+        IReadOnlyList<ITrackQueueItem> Queue,
+        bool WasPaused,
+        int BassBoostLevel,
+        string FilterPreset);
 
     internal sealed class Audio8VoteService
     {
         private static readonly TimeSpan SkippableThreshold = TimeSpan.FromSeconds(8);
         private static readonly TimeSpan ResultLinger = TimeSpan.FromSeconds(4);
-        private static readonly TimeSpan RestoreSeekDelay = TimeSpan.FromMilliseconds(800);
         private static readonly TimeSpan MinRestorePosition = TimeSpan.FromSeconds(3);
 
         private readonly Audio8Service _service;
@@ -43,36 +45,37 @@ namespace sblngavnav6.Audio8
             HttpClient http,
             CancellationToken cancellationToken = default)
         {
-            if (!_states.TryStartVoteSession(player.GuildId, statusMessage.Id, out var sessionCts))
+            if (!_states.TryStartVoteSession(player.GuildId, statusMessage.Id, out var sessionToken))
             {
-                await _service.ModifyAsync(statusMessage,
+                await TryEditStatusAsync(statusMessage,
                     Audio8Embeds.Vote("⚠️ На сервере уже идёт голосование, дождись его окончания", Color.Orange))
                     .ConfigureAwait(false);
                 return;
             }
 
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sessionCts.Token);
-            var token = linkedCts.Token;
-
+            CancellationTokenSource linkedCts = null;
             Audio8VoteAudio audio;
             try
             {
-                audio = await _composer.BuildAsync(items, winner, http, token).ConfigureAwait(false);
+                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sessionToken);
+                audio = await _composer.BuildAsync(items, winner, http, linkedCts.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            catch (OperationCanceledException) when (sessionToken.IsCancellationRequested || cancellationToken.IsCancellationRequested)
             {
+                linkedCts?.Dispose();
                 _states.EndVoteSession(player.GuildId, statusMessage.Id);
                 return;
             }
             catch (Exception ex)
             {
+                linkedCts?.Dispose();
                 _states.EndVoteSession(player.GuildId, statusMessage.Id);
                 await LoggingService.LogErrorAsync(Audio8Constants.LogSource, "Сборка аудио голосования сорвалась", ex);
-                await _service.ModifyAsync(statusMessage,
-                    Audio8Embeds.Vote("❌ Ошибка при подготовке аудио", Color.Red)).ConfigureAwait(false);
+                await TryEditStatusAsync(statusMessage, Audio8Embeds.Vote("❌ Ошибка при подготовке аудио", Color.Red)).ConfigureAwait(false);
                 return;
             }
 
+            var token = linkedCts.Token;
             Audio8PlaybackSnapshot snapshot = null;
 
             try
@@ -85,34 +88,32 @@ namespace sblngavnav6.Audio8
                         $"Lavalink не видит {audio.Path}. Смонтируй каталог аудио в Lavalink и включи local source, " +
                         "а если путь внутри Lavalink другой - задай Lava:AudioPath (или SBLN_AUDIO_DIR_LAVA).");
 
-                    await _service.ModifyAsync(statusMessage, Audio8Embeds.Vote(
+                    await TryEditStatusAsync(statusMessage, Audio8Embeds.Vote(
                         "❌ Lavalink не видит аудиофайл голосования - озвучка недоступна, голосование отменено",
                         Color.Red)).ConfigureAwait(false);
                     return;
                 }
 
-                snapshot = await CaptureAndSilenceAsync(player, token).ConfigureAwait(false);
+                var captured = await CaptureAndSilenceAsync(player, token).ConfigureAwait(false);
+                snapshot = captured.Playback;
+                _states.SetVoteSnapshot(player.GuildId, statusMessage.Id, captured.Persistent);
 
                 var started = player.WaitForTrackStartAsync(Audio8Constants.TrackStartTimeout, token);
                 await player.PlayAsync(voteTrack, enqueue: false, cancellationToken: token).ConfigureAwait(false);
                 await started.ConfigureAwait(false);
 
-                await _service.ModifyAsync(statusMessage, Audio8Embeds.Vote(
-                    "🎙️ Варианты дрипа...\n\n" + FormatItems(items), Color.DarkBlue)).ConfigureAwait(false);
-
+                await TryEditStatusAsync(statusMessage, Audio8Embeds.Vote("🎙️ Варианты дрипа...\n\n" + FormatItems(items), Color.DarkBlue)).ConfigureAwait(false);
                 await AnnounceAsync(player, statusMessage, audio, token).ConfigureAwait(false);
                 await CountdownAsync(statusMessage, items, audio.CountdownDuration, token).ConfigureAwait(false);
-
-                await _service.ModifyAsync(statusMessage, Audio8Embeds.VoteFinished(winner)).ConfigureAwait(false);
+                await TryEditStatusAsync(statusMessage, Audio8Embeds.VoteFinished(winner)).ConfigureAwait(false);
                 await Task.Delay(ResultLinger, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             finally
             {
                 _states.RemoveVoteSkip(statusMessage.Id);
-                player.SilentMode = false;
 
-                if (snapshot is not null && !sessionCts.IsCancellationRequested && player.State is not Lavalink4NET.Players.PlayerState.Destroyed)
+                if (snapshot is not null && !sessionToken.IsCancellationRequested && player.State is not Lavalink4NET.Players.PlayerState.Destroyed)
                 {
                     try { await RestoreAsync(player, snapshot).ConfigureAwait(false); }
                     catch (Exception ex)
@@ -123,6 +124,8 @@ namespace sblngavnav6.Audio8
                     }
                 }
 
+                player.SilentMode = false;
+                linkedCts.Dispose();
                 _states.EndVoteSession(player.GuildId, statusMessage.Id);
 
                 try { File.Delete(audio.Path); }
@@ -130,21 +133,51 @@ namespace sblngavnav6.Audio8
             }
         }
 
-        private static Task<Audio8PlaybackSnapshot> CaptureAndSilenceAsync(Audio8Player player, CancellationToken cancellationToken)
+        private async Task TryEditStatusAsync(
+            IUserMessage message,
+            Embed embed = null,
+            Action<ComponentBuilder, int> controls = null,
+            bool clearControls = false)
+        {
+            try { await _service.ModifyAsync(message, embed, controls, clearControls).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is HttpException or TimeoutException) { }
+        }
+
+        private static Task<(Audio8PlaybackSnapshot Playback, Audio8GuildSnapshot Persistent)> CaptureAndSilenceAsync(
+            Audio8Player player,
+            CancellationToken cancellationToken)
         {
             return player.LockedAsync(async () =>
             {
+                var persistent = player.CurrentTrack is null && player.Queue.IsEmpty
+                    ? null
+                    : Audio8Persistence.Capture(player);
+
+                var wasPaused = player.IsPaused || player.State is PlayerState.Paused;
+                var filterPreset = player.FilterPreset;
                 var snapshot = new Audio8PlaybackSnapshot(
                     player.CurrentTrack,
                     player.Position?.Position ?? TimeSpan.Zero,
                     player.RepeatMode,
-                    player.Queue.ToList());
+                    player.Queue.ToList(),
+                    wasPaused,
+                    player.BassBoostLevel,
+                    filterPreset);
 
                 player.SilentMode = true;
                 player.RepeatMode = TrackRepeatMode.None;
                 await player.Queue.ClearAsync(cancellationToken).ConfigureAwait(false);
 
-                return snapshot;
+                if (filterPreset != Audio8Constants.NoFilterPreset)
+                {
+                    Audio8Filters.Apply(player.Filters, Audio8Constants.NoFilterPreset);
+                    await player.Filters.CommitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                if (wasPaused)
+                    await player.ResumeAsync(cancellationToken).ConfigureAwait(false);
+
+                return (snapshot, persistent);
             }, cancellationToken);
         }
 
@@ -160,18 +193,22 @@ namespace sblngavnav6.Audio8
             if (skippable)
             {
                 _states.AddVoteSkip(statusMessage.Id, new Audio8VoteSkipState(player.GuildId, audio.AnnounceDuration, skip));
-                await _service.ModifyAsync(statusMessage, controls: Audio8Controls.VoteSkip()).ConfigureAwait(false);
+                await TryEditStatusAsync(statusMessage, controls: Audio8Controls.VoteSkip()).ConfigureAwait(false);
             }
 
-            await Task.WhenAny(Task.Delay(audio.AnnounceDuration, cancellationToken), skip.Task).ConfigureAwait(false);
+            using (var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                await Task.WhenAny(Task.Delay(audio.AnnounceDuration, delayCts.Token), skip.Task).ConfigureAwait(false);
+                await delayCts.CancelAsync().ConfigureAwait(false);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
 
             if (!skippable)
                 return;
 
             _states.RemoveVoteSkip(statusMessage.Id);
-
-            try { await _service.ModifyAsync(statusMessage, clearControls: true).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is HttpException or TimeoutException) { }
+            await TryEditStatusAsync(statusMessage, clearControls: true).ConfigureAwait(false);
         }
 
         private async Task CountdownAsync(
@@ -183,12 +220,13 @@ namespace sblngavnav6.Audio8
             var seconds = Math.Max(1, (int)duration.TotalSeconds);
             var deadline = DateTimeOffset.UtcNow.AddSeconds(seconds);
 
-            for (var remaining = seconds; remaining >= 1; remaining--)
+            for (var remaining = seconds; remaining >= 1; remaining -= 2)
             {
-                await _service.ModifyAsync(statusMessage, Audio8Embeds.Vote(
+                await TryEditStatusAsync(statusMessage, Audio8Embeds.Vote(
                     $"⏳ ВАЙБИМ: **{remaining}**с.\n\n" + FormatItems(items), Color.DarkBlue)).ConfigureAwait(false);
 
-                var nextTick = deadline.AddSeconds(-(remaining - 1));
+                var step = remaining >= 2 ? 2 : 1;
+                var nextTick = deadline.AddSeconds(-(remaining - step));
                 var wait = nextTick - DateTimeOffset.UtcNow;
 
                 if (wait > TimeSpan.Zero)
@@ -198,7 +236,7 @@ namespace sblngavnav6.Audio8
 
         private async Task RestoreAsync(Audio8Player player, Audio8PlaybackSnapshot snapshot)
         {
-            var restored = await player.LockedAsync(async () =>
+            await player.LockedAsync(async () =>
             {
                 await player.Queue.ClearAsync().ConfigureAwait(false);
 
@@ -207,23 +245,37 @@ namespace sblngavnav6.Audio8
 
                 player.RepeatMode = snapshot.RepeatMode;
 
+                if (snapshot.FilterPreset != Audio8Constants.NoFilterPreset)
+                {
+                    Audio8Filters.Apply(player.Filters, snapshot.FilterPreset);
+                    await player.Filters.CommitAsync().ConfigureAwait(false);
+                }
+
                 if (snapshot.Track is null)
-                    return false;
+                {
+                    await player.StopAsync().ConfigureAwait(false);
+                    return;
+                }
 
-                await player.PlayAsync(snapshot.Track, enqueue: false).ConfigureAwait(false);
-                return true;
+                player.MarkAnnounced(snapshot.Track);
+
+                var properties = snapshot.Track.IsSeekable && snapshot.Position > MinRestorePosition
+                    ? new TrackPlayProperties(StartPosition: snapshot.Position)
+                    : default;
+
+                var started = snapshot.WasPaused
+                    ? player.WaitForTrackStartAsync(Audio8Constants.TrackStartTimeout)
+                    : Task.CompletedTask;
+
+                await player.PlayAsync(snapshot.Track, enqueue: false, properties).ConfigureAwait(false);
+
+                if (snapshot.WasPaused)
+                {
+                    await started.ConfigureAwait(false);
+                    if (!player.IsPaused && player.State is not PlayerState.Paused)
+                        await player.PauseAsync().ConfigureAwait(false);
+                }
             }).ConfigureAwait(false);
-
-            if (!restored || snapshot.Position <= MinRestorePosition)
-                return;
-
-            await Task.Delay(RestoreSeekDelay).ConfigureAwait(false);
-
-            try { await player.SeekAsync(snapshot.Position).ConfigureAwait(false); }
-            catch (Exception ex)
-            {
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Возврат позиции не удался: {ex.Message}");
-            }
         }
 
         private static string FormatItems(IReadOnlyList<string> items) =>
