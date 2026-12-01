@@ -36,7 +36,7 @@ config_sync() {
   fi
   removed=$(jq -rs "$SYNC_DEF"' sync(.[0]; (.[1] | migrate_config)) as $r | .[1] as $u | [($u | [paths]) - ($r | [paths]) | .[]] as $gone | [$gone[] | select(. as $p | any($gone[]; . == $p[:-1]) | not) | map(tostring) | join(".")] | join(", ")' "$example" "$config" 2>/dev/null) || removed=''
   cp -p "$config" "$config.bak"
-  chmod o-rwx "$config.bak" 2>/dev/null || true
+  chmod 0600 "$config.bak" 2>/dev/null || true
   cat "$tmp" > "$config"
   rm -f "$tmp"
   echo ">> конфиг $config синхронизирован с примером, прошлая версия: $config.bak"
@@ -321,8 +321,10 @@ SBLN_LOG_DIR=$BASE/logs/$channel
 SBLN_AUDIO_ROOT=$BASE/audio
 EOF
   check_space
+  if docker image inspect "sbln-bot:$channel" >/dev/null 2>&1; then
+    docker tag "sbln-bot:$channel" "sbln-bot:$channel-prev"
+  fi
   (cd "$source" && docker compose --project-name "sbln-$channel" build)
-  prune
 }
 
 menu() {
@@ -359,15 +361,30 @@ case "$cmd" in
   network) network_mode "${1:-$BASE/config.json}" ;;
   config-sync) config_sync "${1:?пример}" "${2:?конфиг}" ;;
   update)
+    prev_sha=$(git -C "$APP" rev-parse HEAD 2>/dev/null || true)
     git -C "$APP" fetch -q origin --tags
     git -C "$APP" checkout -q master
     git -C "$APP" reset -q --hard origin/master
     git -C "$APP" submodule update --init --recursive
+    if ! git -C "$APP" tag --points-at HEAD -l 'v*' | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+      [[ -z "$prev_sha" ]] || git -C "$APP" reset -q --hard "$prev_sha"
+      echo 'На HEAD master ещё нет релизного тега. Дождись CI и повтори.' >&2
+      exit 1
+    fi
     bash "$APP/sbln.sh" config-sync "$APP/config/config.example.json" "$BASE/config.json"
     bash "$APP/sbln.sh" build "$APP"
     install -m 0755 "$APP/sbln.sh" /usr/local/bin/sbln
     systemctl restart "$SVC"
-    wait_ready
+    if ! wait_ready; then
+      if docker image inspect sbln-bot:stable-prev >/dev/null 2>&1; then
+        echo '>> новый контейнер не поднялся, откатываю на предыдущий образ sbln-bot:stable-prev' >&2
+        docker tag sbln-bot:stable-prev sbln-bot:stable
+        systemctl restart "$SVC"
+        wait_ready || true
+      fi
+      exit 1
+    fi
+    prune
     echo 'Обновлено из master, служба перезапущена.'
     ;;
   panel) panel "${1:-stable}" ;;
