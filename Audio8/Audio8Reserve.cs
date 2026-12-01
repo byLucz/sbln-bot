@@ -22,7 +22,23 @@ namespace sblngavnav6.Audio8
             _service = service;
         }
 
-        private static Uri BaseUri => new UriBuilder("http", Global.Vars.Cfg.lavaYtAgent.Trim(), Global.Vars.Cfg.lavaYtAgentPort).Uri;
+        private static Uri BaseUri
+        {
+            get
+            {
+                var raw = Global.Vars.Cfg.lavaYtAgent.Trim();
+                if ((raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    && Uri.TryCreate(raw, UriKind.Absolute, out var parsed))
+                {
+                    var builder = new UriBuilder(parsed);
+                    if (parsed.IsDefaultPort && Global.Vars.Cfg.lavaYtAgentPort > 0)
+                        builder.Port = Global.Vars.Cfg.lavaYtAgentPort;
+                    return builder.Uri;
+                }
+
+                return new UriBuilder("http", raw, Global.Vars.Cfg.lavaYtAgentPort).Uri;
+            }
+        }
 
         public static bool Configured =>
             !string.IsNullOrWhiteSpace(Global.Vars.Cfg.lavaYtAgent) && !string.IsNullOrWhiteSpace(Global.Vars.Cfg.remnaAgentToken);
@@ -125,7 +141,10 @@ namespace sblngavnav6.Audio8
             {
                 Title = info["title"]?.GetValue<string>() is { Length: > 0 } title ? title : track.Title,
                 Author = info["uploader"]?.GetValue<string>() is { Length: > 0 } author ? author : track.Author,
-                Duration = info["duration"] is JsonValue duration && duration.TryGetValue<double>(out var seconds) ? TimeSpan.FromSeconds(seconds) : track.Duration,
+                Duration = info["duration"] is JsonValue duration && duration.TryGetValue<double>(out var seconds)
+                    && double.IsFinite(seconds) && seconds is >= 0 and < 86400
+                    ? TimeSpan.FromSeconds(seconds)
+                    : track.Duration,
                 Uri = Uri.TryCreate(info["url"]?.GetValue<string>(), UriKind.Absolute, out var page) ? page : track.Uri,
                 ArtworkUri = Uri.TryCreate(info["thumbnail"]?.GetValue<string>(), UriKind.Absolute, out var artwork) ? artwork : track.ArtworkUri
             }, null);
