@@ -98,24 +98,24 @@ namespace sblngavnav6.Audio8
 
             if (!result.HasMatches && Audio8Reserve.Configured && sourceName is "YouTube" or "SoundCloud" && (result.IsFailed || isUrl))
             {
-                reserveTried = true;
-                var notice = await ReplyAsync(embed: await Audio8Embeds.Accent("резерв", $"🔁 {sourceName} не отдал трек, ищу через резервный источник, это может занять до минуты"));
-                using var typing = Context.Channel.EnterTypingState();
-
-                var reserveQuery = !string.IsNullOrEmpty(query.FallbackIdentifier)
+                var rawReserveQuery = !string.IsNullOrEmpty(query.FallbackIdentifier)
                     ? query.FallbackIdentifier
                     : isUrl || sourceName == "SoundCloud" ? query.Identifier : Audio8Query.StripPrefix(query.Identifier);
 
-                var (reserved, reserveError) = await _reserve.ResolveAsync(reserveQuery);
-                if (reserved is not null)
+                var reserveQuery = Audio8Query.SanitizeReserveQuery(rawReserveQuery, isUrl || !string.IsNullOrEmpty(query.FallbackIdentifier));
+                if (!string.IsNullOrEmpty(reserveQuery))
                 {
-                    await _service.ModifyAsync(notice, await Audio8Embeds.Accent("резерв", "🔁 нашёл через резервный источник, ставлю"));
-                    result = TrackLoadResult.CreateTrack(reserved);
-                    query = query with { PlaylistIndex = 0, SelectedTrackId = null };
-                }
-                else
-                {
-                    await _service.ModifyAsync(notice, await Audio8Embeds.Error("резерв", $"резерв тоже не нашёл трек: {reserveError}"));
+                    reserveTried = true;
+                    var (reserved, _) = await RunReserveWithNoticeAsync(
+                        reserveQuery,
+                        $"🔁 {sourceName} не отдал трек, ищу через резервный источник, это может занять до минуты",
+                        "🔁 нашёл через резервный источник, ставлю");
+
+                    if (reserved is not null)
+                    {
+                        result = TrackLoadResult.CreateTrack(reserved);
+                        query = query with { PlaylistIndex = 0, SelectedTrackId = null };
+                    }
                 }
             }
 
@@ -136,6 +136,10 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
+            player = await EnsureAliveAfterWaitAsync(player, "играй");
+            if (player is null)
+                return;
+
             if (attachment is not null && !result.IsPlaylist && result.Track is { } loaded)
             {
                 var title = string.IsNullOrWhiteSpace(loaded.Title) || loaded.Title.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase)
@@ -154,7 +158,7 @@ namespace sblngavnav6.Audio8
             {
                 case Audio8PlayKind.Playlist:
                     _service.RememberPlaylist(Context.Guild.Id, outcome.PlaylistName, outcome.PlaylistUrl);
-                    await ReplyAsync(embed: await Audio8Embeds.PlaylistEnqueued(outcome));
+                    await _service.SendPlaylistEnqueuedAsync(Context.Channel, Context.Guild.Id, Context.User.Id, outcome);
                     break;
 
                 case Audio8PlayKind.Enqueued:
@@ -198,26 +202,33 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
+            var rawReserveQuery = !string.IsNullOrEmpty(plan.FallbackIdentifier)
+                ? plan.FallbackIdentifier
+                : isUrl || sourceName == "SoundCloud" ? plan.Identifier : Audio8Query.StripPrefix(plan.Identifier);
+
+            var reserveQuery = Audio8Query.SanitizeReserveQuery(rawReserveQuery, isUrl || !string.IsNullOrEmpty(plan.FallbackIdentifier));
+            if (string.IsNullOrWhiteSpace(reserveQuery))
+            {
+                await ReplyAsync(embed: await Audio8Embeds.Error("резерв", "такие ссылки не поддерживаются, только YouTube и SoundCloud"));
+                return;
+            }
+
             var player = await EnsurePlayerAsync();
             if (player is null)
                 return;
 
-            var notice = await ReplyAsync(embed: await Audio8Embeds.Accent("резерв", "🔁 ищу через резервный источник, это может занять до минуты"));
-            using var typing = Context.Channel.EnterTypingState();
-
-            var reserveQuery = !string.IsNullOrEmpty(plan.FallbackIdentifier)
-                ? plan.FallbackIdentifier
-                : isUrl || sourceName == "SoundCloud" ? plan.Identifier : Audio8Query.StripPrefix(plan.Identifier);
-
-            var (track, error) = await _reserve.ResolveAsync(reserveQuery);
+            var (track, _) = await RunReserveWithNoticeAsync(
+                reserveQuery,
+                "🔁 ищу через резервный источник, это может занять до минуты",
+                "🔁 нашёл через резервный источник, ставлю");
             if (track is null)
-            {
-                await _service.ModifyAsync(notice, await Audio8Embeds.Error("резерв", $"резерв тоже не нашёл трек: {error}"));
                 return;
-            }
 
-            await _service.ModifyAsync(notice, await Audio8Embeds.Accent("резерв", "🔁 нашёл через резервный источник, ставлю"));
             LastMissed.TryRemove(Context.Guild.Id, out _);
+
+            player = await EnsureAliveAfterWaitAsync(player, "резерв");
+            if (player is null)
+                return;
 
             var outcome = await _service.EnqueueAsync(player, TrackLoadResult.CreateTrack(track), new Audio8QueryPlan(searchQuery, 0, null, null));
 
@@ -225,8 +236,43 @@ namespace sblngavnav6.Audio8
                 await _service.SendEnqueuedAsync(Context.Channel, Context.Guild.Id, Context.User.Id, outcome.Track);
         }
 
+        private async Task<(Lavalink4NET.Tracks.LavalinkTrack Track, string Error)> RunReserveWithNoticeAsync(
+            string reserveQuery,
+            string pendingText,
+            string successText)
+        {
+            var notice = await ReplyAsync(embed: await Audio8Embeds.Accent("резерв", pendingText));
+            using var typing = Context.Channel.EnterTypingState();
+
+            var (track, error) = await _reserve.ResolveAsync(reserveQuery);
+            var embed = track is not null
+                ? await Audio8Embeds.Accent("резерв", successText)
+                : await Audio8Embeds.Error("резерв", $"резерв тоже не нашёл трек: {error}");
+
+            if (notice is not null)
+            {
+                try { await _service.ModifyAsync(notice, embed); }
+                catch (Exception ex) when (ex is HttpException or TimeoutException) { }
+            }
+
+            return (track, error);
+        }
+
+        private async Task<Audio8Player> EnsureAliveAfterWaitAsync(Audio8Player player, string scope)
+        {
+            if (player.State is PlayerState.Destroyed || !_service.IsBotInVoice(Context.Guild.Id))
+                return await EnsurePlayerAsync();
+
+            if (!_service.IsVoteRunning(Context.Guild.Id))
+                return player;
+
+            await ReplyAsync(embed: await Audio8Embeds.Error(scope, "идёт голосование, дождись конца"));
+            return null;
+        }
+
         [Command("озвучь")]
         [Alias("ттс")]
+        [Cooldown(5)]
         public async Task SpeakAsync([Remainder] string text)
         {
             if (string.IsNullOrWhiteSpace(text))
@@ -235,7 +281,14 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            await PlayAsync($"ftts://{text.Trim()}");
+            var clean = text.Trim();
+            if (clean.Length > Audio8Constants.MaxTtsLength)
+            {
+                await ReplyAsync($"слишком длинный текст для озвучки (максимум {Audio8Constants.MaxTtsLength} символов)");
+                return;
+            }
+
+            await PlayAsync($"ftts://{clean}");
         }
 
         [Command("выйди")]
@@ -306,11 +359,13 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            await _service.SendWithControlsAsync(
+            var message = await _service.SendWithControlsAsync(
                 Context.Channel,
                 await Audio8Embeds.RecentPlaylists(recent),
                 Audio8Controls.RecentPlaylists(recent.Count),
                 scope: Audio8Scopes.Recent(Context.Guild.Id));
+
+            _service.States.AddRecent(message.Id, Context.Guild.Id, recent);
         }
 
         [Command("плейлист")]
@@ -321,11 +376,15 @@ namespace sblngavnav6.Audio8
             if (player is null)
                 return;
 
-            await _service.SendQueueAsync(player, (ITextChannel)Context.Channel);
+            if (Context.Channel is not ITextChannel channel)
+                return;
+
+            await _service.SendQueueAsync(player, channel);
         }
 
         [Command("перемешай")]
         [Alias("шафл", "перемешка")]
+        [Cooldown(5)]
         public async Task ShuffleAsync()
         {
             var player = await RequirePlayerAsync();
@@ -344,60 +403,77 @@ namespace sblngavnav6.Audio8
 
         [Command("пауза")]
         [Alias("пз")]
-        public async Task PauseAsync()
-        {
-            var player = await RequirePlayerAsync();
-            if (player is null)
-                return;
-
-            if (player.CurrentTrack is null)
-            {
-                await ReplyAsync(embed: await Audio8Embeds.Error("пауза", "так ничего не играет"));
-                return;
-            }
-
-            if (player.IsPaused || player.State is PlayerState.Paused)
-            {
-                await ReplyAsync(embed: await Audio8Embeds.Error("пауза", "але, я уже на паузе"));
-                return;
-            }
-
-            await player.PauseAsync();
-            _ = _service.SaveSnapshotNowAsync();
-            await ReplyAsync(embed: await Audio8Embeds.Info("пауза",
-                $"Поставил на паузу: {TrackLabel(player.CurrentTrack.Author, player.CurrentTrack.Title, player.CurrentTrack.Uri?.ToString())} ⏸️"));
-        }
+        public Task PauseAsync() => SetPausedAsync(pause: true);
 
         [Command("продолжи")]
         [Alias("прод")]
-        public async Task ResumeAsync()
+        public Task ResumeAsync() => SetPausedAsync(pause: false);
+
+        private async Task SetPausedAsync(bool pause)
         {
+            var tag = pause ? "пауза" : "продолжи";
             var player = await RequirePlayerAsync();
             if (player is null)
                 return;
 
-            if (player.CurrentTrack is null)
+            var (ok, error, track) = await player.LockedAsync(async () =>
             {
-                await ReplyAsync(embed: await Audio8Embeds.Error("продолжи", "так ничего не играет"));
+                var current = player.CurrentTrack;
+                if (current is null)
+                    return (false, "так ничего не играет", (Lavalink4NET.Tracks.LavalinkTrack)null);
+
+                var isPaused = player.IsPaused || player.State is PlayerState.Paused;
+                if (pause == isPaused)
+                    return (false, pause ? "але, я уже на паузе" : "я не на паузе!!", current);
+
+                await (pause ? player.PauseAsync() : player.ResumeAsync()).ConfigureAwait(false);
+                return (true, (string)null, current);
+            });
+
+            if (!ok)
+            {
+                await ReplyAsync(embed: await Audio8Embeds.Error(tag, error));
                 return;
             }
 
-            if (!player.IsPaused && player.State is not PlayerState.Paused)
-            {
-                await ReplyAsync(embed: await Audio8Embeds.Error("продолжи", "я не на паузе!!"));
-                return;
-            }
-
-            await player.ResumeAsync();
             _ = _service.SaveSnapshotNowAsync();
-            await ReplyAsync(embed: await Audio8Embeds.Info("продолжи",
-                $"Продолжаю: {TrackLabel(player.CurrentTrack.Author, player.CurrentTrack.Title, player.CurrentTrack.Uri?.ToString())} ▶️"));
+            var label = TrackLabel(track.Author, track.Title, track.Uri?.ToString());
+            await ReplyAsync(embed: await Audio8Embeds.Info(tag,
+                pause ? $"Поставил на паузу: {label} ⏸️" : $"Продолжаю: {label} ▶️"));
         }
 
         [Command("плеер")]
         [Alias("сейчас")]
-        public async Task PlayerPanelAsync()
+        public async Task PlayerPanelAsync([Remainder] string option = null)
         {
+            if (!string.IsNullOrWhiteSpace(option))
+            {
+                var normalized = option.Trim().ToLowerInvariant();
+                if (normalized is not ("подсказки" or "кнопки"))
+                {
+                    await ReplyAsync(embed: await Audio8Embeds.Error("плеер", "неизвестный параметр, попробуй `плеер подсказки`"));
+                    return;
+                }
+
+                var enabled = _service.ToggleButtonLabels(Context.Guild.Id);
+                _ = _service.SaveSnapshotNowAsync();
+
+                await ReplyAsync(embed: await Audio8Embeds.Info(
+                    "плеер",
+                    enabled
+                        ? "Подписи кнопок **включены** (Скип, Луп, Назад, Пауза, Лист)"
+                        : "Подписи кнопок **выключены** (оставлены только иконки)"));
+
+                var current = _service.GetPlayer(Context.Guild.Id);
+                if (current?.CurrentTrack is not null
+                    && Context.Channel is ITextChannel panelChannel
+                    && Audio8Service.IsInSameVoice(Context.User, current))
+                {
+                    await _service.SendNowPlayingAsync(current, panelChannel);
+                }
+                return;
+            }
+
             var player = await RequirePlayerAsync();
             if (player is null)
                 return;
@@ -548,9 +624,16 @@ namespace sblngavnav6.Audio8
             if (player is null)
                 return;
 
-            if (player.CurrentTrack is null)
+            var track = player.CurrentTrack;
+            if (track is null)
             {
                 await ReplyAsync(embed: await Audio8Embeds.Error("перейти", "так ничего не играет"));
+                return;
+            }
+
+            if (!track.IsSeekable || track.Duration <= TimeSpan.Zero)
+            {
+                await ReplyAsync(embed: await Audio8Embeds.Error("перейти", "этот трек нельзя перемотать"));
                 return;
             }
 
@@ -561,11 +644,11 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            position = TimeSpan.FromTicks(Math.Clamp(position.Ticks, 0, player.CurrentTrack.Duration.Ticks));
+            position = TimeSpan.FromTicks(Math.Clamp(position.Ticks, 0, track.Duration.Ticks));
             var icon = position < current ? "⏪" : "⏩";
 
             await player.SeekAsync(position);
-            await ReplyAsync(embed: await Audio8Embeds.Info("перейти", $"{icon} Перемотал на **{position:hh\\:mm\\:ss}**"));
+            await ReplyAsync(embed: await Audio8Embeds.Info("перейти", $"{icon} Перемотал на **{FormatTime(position)}**"));
         }
 
         private async Task<(string Url, string Title, string Author)?> ResolveAudioAttachmentAsync()
@@ -617,6 +700,7 @@ namespace sblngavnav6.Audio8
 
         [Command("голосование")]
         [Alias("голос")]
+        [Cooldown(15)]
         public async Task VoteAsync([Remainder] string options)
         {
             var items = (options ?? string.Empty)
@@ -634,6 +718,16 @@ namespace sblngavnav6.Audio8
             {
                 await ReplyAsync($"слишком много вариантов ({items.Count}), беру первые {Audio8Constants.MaxVoteItems}");
                 items = items.Take(Audio8Constants.MaxVoteItems).ToList();
+            }
+
+            for (var i = 0; i < items.Count; i++)
+                items[i] = Truncate(items[i], Audio8Constants.MaxVoteItemLength);
+
+            var totalChars = items.Sum(item => item.Length);
+            if (totalChars > Audio8Constants.MaxVoteTotalLength)
+            {
+                await ReplyAsync($"слишком длинный список вариантов (максимум {Audio8Constants.MaxVoteTotalLength} символов)");
+                return;
             }
 
             var player = await EnsurePlayerAsync(allowDuringVote: true);
@@ -654,7 +748,7 @@ namespace sblngavnav6.Audio8
         [Command("лавастат")]
         public async Task StatsAsync()
         {
-            var embed = _service.Stats.Build(_service.BuildStatsContext());
+            var embed = _service.Stats.Build(_service.BuildStatsContext(_db, _spotify));
             if (embed is null)
             {
                 await ReplyAsync("Статы пока нет...");
@@ -676,7 +770,18 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            var playlist = await _spotify.GetUserPlaylistAsync(Context.User.Id);
+            (string PlaylistId, string PlaylistUrl, int Count)? playlist;
+            try
+            {
+                playlist = await _spotify.GetUserPlaylistAsync(Context.User.Id);
+            }
+            catch (Exception ex)
+            {
+                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Не прочитал лайки Spotify u={Context.User.Id}: {ex.Message}");
+                await ReplyAsync(embed: await Audio8Embeds.Error("лайки", "не удалось прочитать плейлист из БД"));
+                return;
+            }
+
             if (playlist is null)
             {
                 await ReplyAsync(embed: await Audio8Embeds.Accent("лайки",
@@ -694,6 +799,7 @@ namespace sblngavnav6.Audio8
 
         [Command("музстат")]
         [Alias("мстат", "музтоп")]
+        [Cooldown(5)]
         public async Task MusicStatsAsync([Remainder] string arg = null)
         {
             if (!Audio8Db.Configured)
@@ -784,7 +890,7 @@ namespace sblngavnav6.Audio8
         {
             if (!allowDuringVote && _service.IsVoteRunning(Context.Guild.Id))
             {
-                await ReplyAsync(embed: await Audio8Embeds.Error("музыка", "идёт голосование, дождись конца или выгони меня командой `x л`"));
+                await ReplyAsync(embed: await Audio8Embeds.Error("плеер", "идёт голосование, дождись конца или выгони меня командой `x л`"));
                 return null;
             }
 
