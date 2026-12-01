@@ -11,16 +11,21 @@ namespace sblngavnav6.Audio8
 {
     internal static class Audio8Embeds
     {
-        public static List<Embed> Queue(Audio8Player player, IReadOnlyList<LavalinkTrack> upcoming)
+        public static List<Embed> Queue(LavalinkTrack currentTrack, TimeSpan current, IReadOnlyList<LavalinkTrack> upcoming)
         {
-            var current = player.Position?.Position ?? TimeSpan.Zero;
-            var total = player.CurrentTrack?.Duration ?? TimeSpan.Zero;
+            var total = currentTrack?.Duration ?? TimeSpan.Zero;
             var remaining = total > current ? total - current : TimeSpan.Zero;
-            var queueDuration = TimeSpan.FromMilliseconds(upcoming.Sum(track => track.Duration.TotalMilliseconds));
+            var totalMs = 0d;
+            foreach (var track in upcoming)
+            {
+                if (track.Duration > TimeSpan.Zero && track.Duration < Audio8Constants.SuspiciousDuration)
+                    totalMs += track.Duration.TotalMilliseconds;
+            }
+            var queueDuration = TimeSpan.FromMilliseconds(Math.Min(totalMs, TimeSpan.MaxValue.TotalMilliseconds - 1000));
 
             var header = new StringBuilder();
-            header.AppendLine($"👺 **Трек:** {TrackLink(player.CurrentTrack?.Title, player.CurrentTrack?.Uri?.ToString())}");
-            header.AppendLine($"👤 **Автор:** {player.CurrentTrack?.Author}");
+            header.AppendLine($"👺 **Трек:** {TrackLink(Truncate(currentTrack?.Title, 120), currentTrack?.Uri?.ToString())}");
+            header.AppendLine($"👤 **Автор:** {Truncate(currentTrack?.Author ?? "", 60)}");
             header.AppendLine($"📦 **В очереди:** {upcoming.Count}");
             header.AppendLine($"🕓 **Длина очереди:** {FormatTime(queueDuration)}");
             header.AppendLine($"⏳ **До конца трека осталось:** {FormatTime(remaining)}");
@@ -38,18 +43,34 @@ namespace sblngavnav6.Audio8
             }
 
             var pages = new List<Embed>();
-            for (var offset = 0; offset < lines.Count; offset += Audio8Constants.QueuePageSize)
+            const int maxPageChars = 3850;
+            var budget = Math.Max(400, maxPageChars - header.Length);
+            var chunk = new List<string>(Audio8Constants.QueuePageSize);
+            var chunkChars = 0;
+
+            foreach (var line in lines)
             {
-                var chunk = lines.Skip(offset).Take(Audio8Constants.QueuePageSize);
-                pages.Add(Audio8Embeds.QueuePage(header + string.Join("\n", chunk)));
+                var addedChars = line.Length + (chunk.Count > 0 ? 1 : 0);
+                if (chunk.Count > 0 && (chunk.Count >= Audio8Constants.QueuePageSize || chunkChars + addedChars > budget))
+                {
+                    pages.Add(Audio8Embeds.QueuePage(header + string.Join("\n", chunk)));
+                    chunk.Clear();
+                    chunkChars = 0;
+                    addedChars = line.Length;
+                }
+
+                chunk.Add(line);
+                chunkChars += addedChars;
             }
+
+            if (chunk.Count > 0)
+                pages.Add(Audio8Embeds.QueuePage(header + string.Join("\n", chunk)));
 
             return pages;
         }
 
         private static string Length(LavalinkTrack track) =>
-            track.IsLiveStream ? "прямой эфир"
-            : track.Duration <= TimeSpan.Zero ? "неизвестна"
+            track.Duration <= TimeSpan.Zero ? "неизвестна"
             : track.Duration >= Audio8Constants.SuspiciousDuration ? $"{FormatTime(track.Duration)} (источник врёт)"
             : FormatTime(track.Duration);
 
@@ -116,8 +137,10 @@ namespace sblngavnav6.Audio8
         {
             var extra = new List<string>();
 
-            if (player.RepeatEnabled && player.PlayCount > 1)
-                extra.Add($"🔁 **Повторов:** {player.PlayCount}");
+            if (player.PlayCount > 1)
+                extra.Add(player.RepeatEnabled
+                    ? $"🔁 **Повторов:** {player.PlayCount}"
+                    : $"🔁 **Повторов:** {player.PlayCount} (луп выкл)");
 
             if (player.BassBoostLevel > Audio8Constants.MinBassBoost)
                 extra.Add($"🔊 **Басс:** ур. {player.BassBoostLevel}");
@@ -253,19 +276,56 @@ namespace sblngavnav6.Audio8
                 $"💎 Трек {TrackLabel(track.Author, track.Title, track.Uri?.ToString())} добавлен в начало листа",
                 Color.Green);
 
+        public static Task<Embed> HoistedPlaylist(string playlistName, int count) =>
+            EmbedHandler.Music(
+                "играй+",
+                $"💎 Плейлист **{Truncate(string.IsNullOrWhiteSpace(playlistName) ? "плейлист" : playlistName, 80)}** (`{count}` трек(ов)) перемещён в начало листа",
+                Color.Green);
+
         public static Task<Embed> QueuePicked(Audio8QueuePick pick)
         {
-            var lines = new List<string>
+            var lines = new List<string>();
+            if (pick.Tracks.Count <= 1)
             {
-                pick.PlayingNow
-                    ? $"▶️ Играет сейчас: {TrackLabel(pick.Track?.Author, pick.Track?.Title, pick.Track?.Uri?.ToString())}"
-                    : $"💎 В начале листа: {TrackLabel(pick.Track?.Author, pick.Track?.Title, pick.Track?.Uri?.ToString())}"
-            };
+                var track = pick.Track;
+                lines.Add(pick.PlayingNow
+                    ? $"▶️ Играет сейчас: {TrackLabel(track?.Author, track?.Title, track?.Uri?.ToString())}"
+                    : $"💎 В начале листа: {TrackLabel(track?.Author, track?.Title, track?.Uri?.ToString())}");
+            }
+            else
+            {
+                lines.Add(pick.PlayingNow
+                    ? $"▶️ Играет сейчас, следом в листе ещё **{pick.Tracks.Count - 1}** трек(ов):"
+                    : $"💎 Перемещено в начало листа (**{pick.Tracks.Count}** трек(ов)):");
+
+                const int previewLimit = 10;
+                foreach (var (track, i) in pick.Tracks.Take(previewLimit).Select((t, idx) => (t, idx)))
+                    lines.Add($"`{i + 1}.` {TrackLabel(track?.Author, track?.Title, track?.Uri?.ToString())}");
+
+                if (pick.Tracks.Count > previewLimit)
+                    lines.Add($"… и ещё **{pick.Tracks.Count - previewLimit}**");
+            }
 
             if (pick.Dropped > 0)
-                lines.Add($"🗑️ Убрано треков до него: **{pick.Dropped}**");
+                lines.Add($"🗑️ Убрано треков до выбора: **{pick.Dropped}**");
 
             return EmbedHandler.Music("лист", string.Join("\n", lines), Color.Green);
+        }
+
+        public static Task<Embed> SpotifyLikePicks(LavalinkTrack sourceTrack, IReadOnlyList<SpotifyTrackInfo> candidates)
+        {
+            var lines = candidates.Select((candidate, index) =>
+            {
+                var duration = candidate.DurationMs > 0
+                    ? $" - {FormatTime(TimeSpan.FromMilliseconds(candidate.DurationMs))}"
+                    : "";
+                var author = string.IsNullOrWhiteSpace(candidate.Author) ? "unknown" : candidate.Author;
+                return $"{Audio8Constants.EmojiNumbers[index]} {TrackLabel(author, candidate.Title, candidate.Url)}{duration}";
+            });
+
+            var title = Truncate(sourceTrack?.Title ?? "трек", 80);
+            var header = $"Точного совпадения в Spotify для **{title}** нет, выбери нужный вариант:";
+            return EmbedHandler.Music("лайки", header + "\n\n" + string.Join("\n", lines), Color.Purple);
         }
 
         public static Task<Embed> PickChosen(LavalinkTrack track) =>
@@ -329,6 +389,15 @@ namespace sblngavnav6.Audio8
                     $"{(lossRate > 0.02 ? "⚠️ заикания вероятны" : "✅ в норме")}",
                     true));
             }
+
+            var backoff = context.FlushBackoffSeconds > 0 ? $" (пауза {context.FlushBackoffSeconds}с)" : "";
+            var rateLimit = context.SpotifyRateLimitSeconds > 0 ? $" (429: {context.SpotifyRateLimitSeconds}с)" : "";
+
+            fields.Add(new EmbedFieldSpec("⚡ Audio8",
+                $"пауза: `{context.Paused}` / голосования: `{context.ActiveVotes}`\n" +
+                $"кнопки: `{context.ActiveControls}` / буфер БД: `{context.BufferedPlays}`{backoff}\n" +
+                $"кэш Spotify: `{context.SpotifyCache}`{rateLimit}",
+                true));
 
             fields.Add(new EmbedFieldSpec("💾 Снимок состояния",
                 context.SnapshotAt is null
