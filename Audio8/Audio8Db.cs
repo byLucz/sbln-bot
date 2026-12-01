@@ -32,6 +32,7 @@ namespace sblngavnav6.Audio8
     {
         private const int CommandTimeoutSeconds = 15;
         private const int FlushBatchThreshold = 25;
+        private const int FlushChunkSize = 50;
         private const int MaxBufferedPlays = 500;
 
         private sealed record PlayRecord(
@@ -46,16 +47,38 @@ namespace sblngavnav6.Audio8
 
         private readonly SemaphoreSlim _schemaGate = new(1, 1);
         private readonly SemaphoreSlim _flushGate = new(1, 1);
-        private readonly ConcurrentQueue<PlayRecord> _playBuffer = new();
+        private readonly Lock _bufferLock = new();
+        private readonly LinkedList<PlayRecord> _playBuffer = new();
 
         private volatile bool _schemaReady;
         private int _warned;
+        private int _flushScheduled;
+        private int _consecutiveFlushFailures;
+        private DateTimeOffset _flushBackoffUntilUtc;
         private string _connectionString;
-        private bool _disposed;
+        private volatile bool _disposed;
 
         public static bool Configured =>
             !string.IsNullOrWhiteSpace(Global.Vars.Cfg.connectionString)
             && !string.IsNullOrWhiteSpace(Global.Vars.Cfg.audioBase);
+
+        public int BufferedPlaysCount
+        {
+            get
+            {
+                lock (_bufferLock)
+                    return _playBuffer.Count;
+            }
+        }
+
+        public int FlushBackoffSeconds
+        {
+            get
+            {
+                var remaining = _flushBackoffUntilUtc - DateTimeOffset.UtcNow;
+                return remaining > TimeSpan.Zero ? (int)Math.Ceiling(remaining.TotalSeconds) : 0;
+            }
+        }
 
         private async Task<MySqlConnection> ConnectAsync(CancellationToken cancellationToken = default)
         {
@@ -87,7 +110,7 @@ namespace sblngavnav6.Audio8
                         playlist_id VARCHAR(64) NOT NULL,
                         playlist_url VARCHAR(255) NOT NULL,
                         created_at DATETIME NOT NULL
-                    );
+                    ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
                     CREATE TABLE IF NOT EXISTS spotify_likes (
                         user_id BIGINT UNSIGNED NOT NULL,
                         track_id VARCHAR(64) NOT NULL,
@@ -98,7 +121,12 @@ namespace sblngavnav6.Audio8
                         PRIMARY KEY (user_id, track_id),
                         INDEX idx_likes_track (track_id),
                         INDEX idx_likes_source (source_key)
-                    );
+                    ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+                    CREATE TABLE IF NOT EXISTS spotify_state (
+                        k VARCHAR(64) PRIMARY KEY,
+                        v TEXT NOT NULL,
+                        updated_at DATETIME NOT NULL
+                    ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
                     CREATE TABLE IF NOT EXISTS play_history (
                         id BIGINT AUTO_INCREMENT PRIMARY KEY,
                         guild_id BIGINT UNSIGNED NOT NULL,
@@ -110,8 +138,9 @@ namespace sblngavnav6.Audio8
                         listener_count INT NOT NULL,
                         played_at DATETIME NOT NULL,
                         INDEX idx_play_guild_at (guild_id, played_at),
-                        INDEX idx_play_guild_author (guild_id, author)
-                    );
+                        INDEX idx_play_guild_author (guild_id, author),
+                        INDEX idx_play_guild_at_track (guild_id, played_at, track_key)
+                    ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
                     CREATE TABLE IF NOT EXISTS play_listeners (
                         play_id BIGINT NOT NULL,
                         guild_id BIGINT UNSIGNED NOT NULL,
@@ -119,10 +148,11 @@ namespace sblngavnav6.Audio8
                         PRIMARY KEY (play_id, user_id),
                         INDEX idx_listeners_guild_user (guild_id, user_id),
                         CONSTRAINT fk_play_listeners_history FOREIGN KEY (play_id) REFERENCES play_history(id) ON DELETE CASCADE
-                    );";
+                    ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;";
 
                 await using var cmd = new MySqlCommand(sql, conn) { CommandTimeout = CommandTimeoutSeconds };
                 await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                await EnsureUtf8Mb4AndIndexesAsync(conn, cancellationToken).ConfigureAwait(false);
                 _schemaReady = true;
             }
             finally
@@ -131,123 +161,174 @@ namespace sblngavnav6.Audio8
             }
         }
 
+        private static async Task EnsureUtf8Mb4AndIndexesAsync(MySqlConnection conn, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var tablesToConvert = new List<string>();
+                const string checkCharsetSql = @"
+                    SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME IN ('spotify_playlists', 'spotify_likes', 'spotify_state', 'play_history', 'play_listeners')
+                      AND TABLE_COLLATION NOT LIKE 'utf8mb4%';";
+
+                await using (var checkCmd = new MySqlCommand(checkCharsetSql, conn) { CommandTimeout = CommandTimeoutSeconds })
+                await using (var reader = await checkCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                        tablesToConvert.Add(reader.GetString(0));
+                }
+
+                if (tablesToConvert.Count > 0)
+                {
+                    await using var fkOff = new MySqlCommand("SET FOREIGN_KEY_CHECKS = 0;", conn) { CommandTimeout = CommandTimeoutSeconds };
+                    await fkOff.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        foreach (var table in tablesToConvert)
+                        {
+                            var alter = $"ALTER TABLE `{table}` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;";
+                            await using var alterCmd = new MySqlCommand(alter, conn) { CommandTimeout = CommandTimeoutSeconds };
+                            await alterCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+                    finally
+                    {
+                        await using var fkOn = new MySqlCommand("SET FOREIGN_KEY_CHECKS = 1;", conn) { CommandTimeout = CommandTimeoutSeconds };
+                        await fkOn.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
+                const string checkIdxSql = @"
+                    SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'play_history'
+                      AND INDEX_NAME = 'idx_play_guild_at_track';";
+
+                await using var idxCheckCmd = new MySqlCommand(checkIdxSql, conn) { CommandTimeout = CommandTimeoutSeconds };
+                if (Convert.ToInt32(await idxCheckCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) == 0)
+                {
+                    await using var addIdxCmd = new MySqlCommand(
+                        "CREATE INDEX idx_play_guild_at_track ON play_history (guild_id, played_at, track_key);",
+                        conn) { CommandTimeout = CommandTimeoutSeconds };
+                    await addIdxCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Миграция схемы Audio8 пропущена: {ex.Message}").ConfigureAwait(false);
+            }
+        }
+
+        private static MySqlCommand Cmd(MySqlConnection conn, string sql, MySqlTransaction tx = null) =>
+            new(sql, conn, tx) { CommandTimeout = CommandTimeoutSeconds };
+
+        private async Task ExecAsync(string sql, Action<MySqlCommand> bind, CancellationToken ct = default)
+        {
+            await EnsureSchemaAsync(ct).ConfigureAwait(false);
+            await using var conn = await ConnectAsync(ct).ConfigureAwait(false);
+            await using var cmd = Cmd(conn, sql);
+            bind(cmd);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        private async Task<object> ScalarAsync(string sql, Action<MySqlCommand> bind, CancellationToken ct = default)
+        {
+            await EnsureSchemaAsync(ct).ConfigureAwait(false);
+            await using var conn = await ConnectAsync(ct).ConfigureAwait(false);
+            await using var cmd = Cmd(conn, sql);
+            bind(cmd);
+            return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        }
+
         public async Task<(string PlaylistId, string PlaylistUrl)?> GetSpotifyPlaylistAsync(ulong userId)
         {
             await EnsureSchemaAsync().ConfigureAwait(false);
-
             await using var conn = await ConnectAsync().ConfigureAwait(false);
-            await using var cmd = new MySqlCommand("SELECT playlist_id, playlist_url FROM spotify_playlists WHERE user_id = @u LIMIT 1", conn)
-            {
-                CommandTimeout = CommandTimeoutSeconds
-            };
+            await using var cmd = Cmd(conn, "SELECT playlist_id, playlist_url FROM spotify_playlists WHERE user_id = @u LIMIT 1");
             cmd.Parameters.AddWithValue("@u", userId);
-
             await using var reader = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
             return await reader.ReadAsync().ConfigureAwait(false)
                 ? (reader.GetString("playlist_id"), reader.GetString("playlist_url"))
                 : null;
         }
 
-        public async Task UpsertSpotifyPlaylistAsync(ulong userId, string playlistId, string playlistUrl)
-        {
-            await EnsureSchemaAsync().ConfigureAwait(false);
-
-            await using var conn = await ConnectAsync().ConfigureAwait(false);
-            const string sql = @"
-                INSERT INTO spotify_playlists (user_id, playlist_id, playlist_url, created_at)
-                VALUES (@u, @p, @url, @now)
-                ON DUPLICATE KEY UPDATE playlist_id = @p, playlist_url = @url";
-
-            await using var cmd = new MySqlCommand(sql, conn) { CommandTimeout = CommandTimeoutSeconds };
-            cmd.Parameters.AddWithValue("@u", userId);
-            cmd.Parameters.AddWithValue("@p", playlistId);
-            cmd.Parameters.AddWithValue("@url", playlistUrl);
-            cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
-            await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
-        }
-
-        public async Task<bool> HasSpotifyLikeAsync(ulong userId, string trackId)
-        {
-            await EnsureSchemaAsync().ConfigureAwait(false);
-
-            await using var conn = await ConnectAsync().ConfigureAwait(false);
-            await using var cmd = new MySqlCommand("SELECT COUNT(*) FROM spotify_likes WHERE user_id = @u AND track_id = @t", conn)
+        public Task UpsertSpotifyPlaylistAsync(ulong userId, string playlistId, string playlistUrl) => ExecAsync(@"
+            INSERT INTO spotify_playlists (user_id, playlist_id, playlist_url, created_at)
+            VALUES (@u, @p, @url, @now)
+            ON DUPLICATE KEY UPDATE playlist_id = @p, playlist_url = @url",
+            cmd =>
             {
-                CommandTimeout = CommandTimeoutSeconds
-            };
-            cmd.Parameters.AddWithValue("@u", userId);
-            cmd.Parameters.AddWithValue("@t", trackId);
-            return Convert.ToInt32(await cmd.ExecuteScalarAsync().ConfigureAwait(false)) > 0;
-        }
+                cmd.Parameters.AddWithValue("@u", userId);
+                cmd.Parameters.AddWithValue("@p", Truncate(playlistId ?? "", 64));
+                cmd.Parameters.AddWithValue("@url", Truncate(playlistUrl ?? "", 255));
+                cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
+            });
 
-        public async Task AddSpotifyLikeAsync(ulong userId, string trackId, string sourceKey, string title, string author)
-        {
-            await EnsureSchemaAsync().ConfigureAwait(false);
+        public async Task<bool> HasSpotifyLikeAsync(ulong userId, string trackId) =>
+            Convert.ToInt32(await ScalarAsync(
+                "SELECT COUNT(*) FROM spotify_likes WHERE user_id = @u AND track_id = @t",
+                cmd => { cmd.Parameters.AddWithValue("@u", userId); cmd.Parameters.AddWithValue("@t", Truncate(trackId ?? "", 64)); })
+                .ConfigureAwait(false)) > 0;
 
-            await using var conn = await ConnectAsync().ConfigureAwait(false);
-            const string sql = @"
-                INSERT IGNORE INTO spotify_likes (user_id, track_id, source_key, title, author, liked_at)
-                VALUES (@u, @t, @s, @title, @author, @now)";
-
-            await using var cmd = new MySqlCommand(sql, conn) { CommandTimeout = CommandTimeoutSeconds };
-            cmd.Parameters.AddWithValue("@u", userId);
-            cmd.Parameters.AddWithValue("@t", trackId);
-            cmd.Parameters.AddWithValue("@s", string.IsNullOrWhiteSpace(sourceKey) ? DBNull.Value : Truncate(sourceKey, 255));
-            cmd.Parameters.AddWithValue("@title", Truncate(title ?? "", 255));
-            cmd.Parameters.AddWithValue("@author", Truncate(author ?? "", 255));
-            cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
-            await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
-        }
-
-        public async Task RemoveSpotifyLikeAsync(ulong userId, string trackId)
-        {
-            await EnsureSchemaAsync().ConfigureAwait(false);
-
-            await using var conn = await ConnectAsync().ConfigureAwait(false);
-            await using var cmd = new MySqlCommand("DELETE FROM spotify_likes WHERE user_id = @u AND track_id = @t", conn)
+        public Task AddSpotifyLikeAsync(ulong userId, string trackId, string sourceKey, string title, string author) => ExecAsync(@"
+            INSERT IGNORE INTO spotify_likes (user_id, track_id, source_key, title, author, liked_at)
+            VALUES (@u, @t, @s, @title, @author, @now)",
+            cmd =>
             {
-                CommandTimeout = CommandTimeoutSeconds
-            };
-            cmd.Parameters.AddWithValue("@u", userId);
-            cmd.Parameters.AddWithValue("@t", trackId);
-            await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
-        }
+                cmd.Parameters.AddWithValue("@u", userId);
+                cmd.Parameters.AddWithValue("@t", Truncate(trackId ?? "", 64));
+                cmd.Parameters.AddWithValue("@s", string.IsNullOrWhiteSpace(sourceKey) ? DBNull.Value : Truncate(sourceKey, 255));
+                cmd.Parameters.AddWithValue("@title", Truncate(title ?? "", 255));
+                cmd.Parameters.AddWithValue("@author", Truncate(author ?? "", 255));
+                cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
+            });
+
+        public Task RemoveSpotifyLikeAsync(ulong userId, string trackId) => ExecAsync(
+            "DELETE FROM spotify_likes WHERE user_id = @u AND track_id = @t",
+            cmd => { cmd.Parameters.AddWithValue("@u", userId); cmd.Parameters.AddWithValue("@t", Truncate(trackId ?? "", 64)); });
+
+        public Task DeleteAllSpotifyLikesForUserAsync(ulong userId) => ExecAsync(
+            "DELETE FROM spotify_likes WHERE user_id = @u",
+            cmd => cmd.Parameters.AddWithValue("@u", userId));
+
+        public async Task<string> GetSpotifyStateAsync(string key, CancellationToken ct = default) =>
+            await ScalarAsync("SELECT v FROM spotify_state WHERE k = @k LIMIT 1",
+                cmd => cmd.Parameters.AddWithValue("@k", Truncate(key ?? "", 64)), ct).ConfigureAwait(false) is string v ? v : null;
+
+        public Task SetSpotifyStateAsync(string key, string value, CancellationToken ct = default) => ExecAsync(@"
+            INSERT INTO spotify_state (k, v, updated_at) VALUES (@k, @v, @now)
+            ON DUPLICATE KEY UPDATE v = @v, updated_at = @now",
+            cmd =>
+            {
+                cmd.Parameters.AddWithValue("@k", Truncate(key ?? "", 64));
+                cmd.Parameters.AddWithValue("@v", value ?? "");
+                cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
+            }, ct);
 
         public async Task<int> CountSpotifyLikesForTrackAsync(string trackId, string sourceKey)
         {
-            await EnsureSchemaAsync().ConfigureAwait(false);
-
             var hasTrack = !string.IsNullOrWhiteSpace(trackId);
             var hasSource = !string.IsNullOrWhiteSpace(sourceKey);
-
             if (!hasTrack && !hasSource)
                 return 0;
 
             var sql = hasTrack && hasSource
-                ? "SELECT COUNT(DISTINCT user_id) FROM spotify_likes WHERE track_id = @t OR source_key = @s"
+                ? "SELECT COUNT(DISTINCT user_id) FROM (SELECT user_id FROM spotify_likes WHERE track_id = @t UNION ALL SELECT user_id FROM spotify_likes WHERE source_key = @s) u"
                 : hasTrack
                     ? "SELECT COUNT(DISTINCT user_id) FROM spotify_likes WHERE track_id = @t"
                     : "SELECT COUNT(DISTINCT user_id) FROM spotify_likes WHERE source_key = @s";
 
-            await using var conn = await ConnectAsync().ConfigureAwait(false);
-            await using var cmd = new MySqlCommand(sql, conn) { CommandTimeout = CommandTimeoutSeconds };
-            if (hasTrack) cmd.Parameters.AddWithValue("@t", trackId);
-            if (hasSource) cmd.Parameters.AddWithValue("@s", Truncate(sourceKey, 255));
-            return Convert.ToInt32(await cmd.ExecuteScalarAsync().ConfigureAwait(false));
-        }
-
-        public async Task<int> CountSpotifyLikesForUserAsync(ulong userId)
-        {
-            await EnsureSchemaAsync().ConfigureAwait(false);
-
-            await using var conn = await ConnectAsync().ConfigureAwait(false);
-            await using var cmd = new MySqlCommand("SELECT COUNT(*) FROM spotify_likes WHERE user_id = @u", conn)
+            return Convert.ToInt32(await ScalarAsync(sql, cmd =>
             {
-                CommandTimeout = CommandTimeoutSeconds
-            };
-            cmd.Parameters.AddWithValue("@u", userId);
-            return Convert.ToInt32(await cmd.ExecuteScalarAsync().ConfigureAwait(false));
+                if (hasTrack) cmd.Parameters.AddWithValue("@t", Truncate(trackId, 64));
+                if (hasSource) cmd.Parameters.AddWithValue("@s", Truncate(sourceKey, 255));
+            }).ConfigureAwait(false));
         }
+
+        public async Task<int> CountSpotifyLikesForUserAsync(ulong userId) =>
+            Convert.ToInt32(await ScalarAsync("SELECT COUNT(*) FROM spotify_likes WHERE user_id = @u",
+                cmd => cmd.Parameters.AddWithValue("@u", userId)).ConfigureAwait(false));
 
         public void EnqueuePlay(ulong guildId, LavalinkTrack track, IReadOnlyList<ulong> listenerIds)
         {
@@ -258,7 +339,7 @@ namespace sblngavnav6.Audio8
                 || track.Identifier?.StartsWith("ftts://", StringComparison.OrdinalIgnoreCase) == true)
                 return;
 
-            var durationMs = track.IsLiveStream || track.Duration <= TimeSpan.Zero || track.Duration >= Audio8Constants.SuspiciousDuration
+            var durationMs = track.Duration <= TimeSpan.Zero || track.Duration >= Audio8Constants.SuspiciousDuration
                 ? 0L
                 : (long)track.Duration.TotalMilliseconds;
 
@@ -276,87 +357,110 @@ namespace sblngavnav6.Audio8
                 listeners,
                 DateTime.UtcNow);
 
-            _playBuffer.Enqueue(record);
+            int bufferedCount;
+            lock (_bufferLock)
+            {
+                _playBuffer.AddLast(record);
+                while (_playBuffer.Count > MaxBufferedPlays)
+                    _playBuffer.RemoveFirst();
+                bufferedCount = _playBuffer.Count;
+            }
 
-            while (_playBuffer.Count > MaxBufferedPlays)
-                _playBuffer.TryDequeue(out _);
+            if (bufferedCount >= FlushBatchThreshold
+                && DateTimeOffset.UtcNow >= _flushBackoffUntilUtc
+                && Interlocked.CompareExchange(ref _flushScheduled, 1, 0) == 0)
+            {
+                _ = FlushBackgroundAsync();
+            }
+        }
 
-            if (_playBuffer.Count >= FlushBatchThreshold)
-                _ = FlushPlaysAsync();
+        private async Task FlushBackgroundAsync()
+        {
+            try { await FlushPlaysAsync().ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { }
+            finally { Interlocked.Exchange(ref _flushScheduled, 0); }
+        }
+
+        private int BufferedCount
+        {
+            get { lock (_bufferLock) return _playBuffer.Count; }
+        }
+
+        private List<PlayRecord> DequeueChunk(int maxCount)
+        {
+            lock (_bufferLock)
+            {
+                var chunk = new List<PlayRecord>(Math.Min(maxCount, _playBuffer.Count));
+                while (chunk.Count < maxCount && _playBuffer.First is { } first)
+                {
+                    chunk.Add(first.Value);
+                    _playBuffer.RemoveFirst();
+                }
+                return chunk;
+            }
+        }
+
+        private void RequeueFront(List<PlayRecord> records, int startIndex = 0)
+        {
+            lock (_bufferLock)
+            {
+                for (var i = records.Count - 1; i >= startIndex; i--)
+                    _playBuffer.AddFirst(records[i]);
+
+                while (_playBuffer.Count > MaxBufferedPlays)
+                    _playBuffer.RemoveFirst();
+            }
         }
 
         public async Task FlushPlaysAsync(CancellationToken cancellationToken = default)
         {
-            if (_disposed || !Configured || _playBuffer.IsEmpty)
+            if (_disposed || !Configured || BufferedCount == 0)
                 return;
 
             await _flushGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var batch = new List<PlayRecord>();
-                while (_playBuffer.TryDequeue(out var item))
-                    batch.Add(item);
-
-                if (batch.Count == 0)
-                    return;
-
-                try
+                while (!_disposed)
                 {
-                    await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
-                    await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
-                    await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+                    var batch = DequeueChunk(FlushChunkSize);
+                    if (batch.Count == 0)
+                        break;
 
-                    const string insertPlaySql = @"
-                        INSERT INTO play_history (guild_id, track_key, title, author, source, duration_ms, listener_count, played_at)
-                        VALUES (@g, @k, @t, @a, @s, @d, @lc, @at);
-                        SELECT LAST_INSERT_ID();";
-
-                    foreach (var play in batch)
+                    try
                     {
-                        long playId;
-                        await using (var cmd = new MySqlCommand(insertPlaySql, conn, tx) { CommandTimeout = CommandTimeoutSeconds })
-                        {
-                            cmd.Parameters.AddWithValue("@g", play.GuildId);
-                            cmd.Parameters.AddWithValue("@k", play.TrackKey);
-                            cmd.Parameters.AddWithValue("@t", play.Title);
-                            cmd.Parameters.AddWithValue("@a", play.Author);
-                            cmd.Parameters.AddWithValue("@s", play.Source);
-                            cmd.Parameters.AddWithValue("@d", play.DurationMs);
-                            cmd.Parameters.AddWithValue("@lc", play.Listeners.Length);
-                            cmd.Parameters.AddWithValue("@at", play.PlayedAtUtc);
-                            playId = Convert.ToInt64(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
-                        }
+                        await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
+                        await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
+                        await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
-                        if (play.Listeners.Length == 0)
-                            continue;
+                        foreach (var play in batch)
+                            await InsertPlayAsync(conn, tx, play, cancellationToken).ConfigureAwait(false);
 
-                        await using var lcmd = new MySqlCommand { Connection = conn, Transaction = tx, CommandTimeout = CommandTimeoutSeconds };
-                        var values = new List<string>(play.Listeners.Length);
-                        for (var i = 0; i < play.Listeners.Length; i++)
-                        {
-                            values.Add($"(@p, @g, @u{i})");
-                            lcmd.Parameters.AddWithValue($"@u{i}", play.Listeners[i]);
-                        }
-
-                        lcmd.CommandText = $"INSERT IGNORE INTO play_listeners (play_id, guild_id, user_id) VALUES {string.Join(", ", values)}";
-                        lcmd.Parameters.AddWithValue("@p", playId);
-                        lcmd.Parameters.AddWithValue("@g", play.GuildId);
-                        await lcmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+                        _consecutiveFlushFailures = 0;
+                        _flushBackoffUntilUtc = DateTimeOffset.MinValue;
+                        Interlocked.Exchange(ref _warned, 0);
                     }
-
-                    await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
-                    Interlocked.Exchange(ref _warned, 0);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    RequeueBatch(batch);
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    RequeueBatch(batch);
-                    if (Interlocked.Exchange(ref _warned, 1) == 0)
-                        await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Не удалось записать статистику прослушиваний ({batch.Count}): {ex.Message}").ConfigureAwait(false);
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        RequeueFront(batch);
+                        throw;
+                    }
+                    catch (MySqlException ex) when (!ex.IsTransient)
+                    {
+                        var remaining = await FlushIndividuallyAsync(batch, cancellationToken).ConfigureAwait(false);
+                        if (remaining >= 0)
+                        {
+                            RequeueFront(batch, remaining);
+                            RecordFlushFailure(ex, batch.Count - remaining);
+                            break;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        RequeueFront(batch);
+                        RecordFlushFailure(ex, batch.Count);
+                        break;
+                    }
                 }
             }
             finally
@@ -365,20 +469,113 @@ namespace sblngavnav6.Audio8
             }
         }
 
-        private void RequeueBatch(List<PlayRecord> batch)
+        private async Task<int> FlushIndividuallyAsync(List<PlayRecord> batch, CancellationToken cancellationToken)
         {
-            foreach (var item in batch)
+            try
             {
-                if (_playBuffer.Count >= MaxBufferedPlays)
-                    break;
+                await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
+                for (var i = 0; i < batch.Count; i++)
+                {
+                    try
+                    {
+                        await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+                        await InsertPlayAsync(conn, tx, batch[i], cancellationToken).ConfigureAwait(false);
+                        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (MySqlException ex) when (!ex.IsTransient)
+                    {
+                        await LoggingService.LogWarningAsync(
+                            Audio8Constants.LogSource,
+                            $"Пропускаю битую запись статистики track=\"{batch[i].Title}\": {ex.Message}").ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        return i;
+                    }
+                    catch (Exception)
+                    {
+                        return i;
+                    }
+                }
 
-                _playBuffer.Enqueue(item);
+                _consecutiveFlushFailures = 0;
+                _flushBackoffUntilUtc = DateTimeOffset.MinValue;
+                Interlocked.Exchange(ref _warned, 0);
+                return -1;
             }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        private void RecordFlushFailure(Exception ex, int count)
+        {
+            var failures = Math.Min(4, ++_consecutiveFlushFailures);
+            var delaySeconds = failures switch
+            {
+                1 => 10,
+                2 => 30,
+                3 => 60,
+                _ => 120
+            };
+            _flushBackoffUntilUtc = DateTimeOffset.UtcNow.AddSeconds(delaySeconds);
+
+            if (Interlocked.Exchange(ref _warned, 1) == 0)
+                _ = LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Не удалось записать статистику прослушиваний ({count}): {ex.Message}");
+        }
+
+        private static async Task InsertPlayAsync(MySqlConnection conn, MySqlTransaction tx, PlayRecord play, CancellationToken cancellationToken)
+        {
+            const string insertPlaySql = @"
+                INSERT INTO play_history (guild_id, track_key, title, author, source, duration_ms, listener_count, played_at)
+                VALUES (@g, @k, @t, @a, @s, @d, @lc, @at);";
+
+            long playId;
+            await using (var cmd = new MySqlCommand(insertPlaySql, conn, tx) { CommandTimeout = CommandTimeoutSeconds })
+            {
+                cmd.Parameters.AddWithValue("@g", play.GuildId);
+                cmd.Parameters.AddWithValue("@k", play.TrackKey);
+                cmd.Parameters.AddWithValue("@t", play.Title);
+                cmd.Parameters.AddWithValue("@a", play.Author);
+                cmd.Parameters.AddWithValue("@s", play.Source);
+                cmd.Parameters.AddWithValue("@d", play.DurationMs);
+                cmd.Parameters.AddWithValue("@lc", play.Listeners.Length);
+                cmd.Parameters.AddWithValue("@at", play.PlayedAtUtc);
+                await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                playId = cmd.LastInsertedId;
+            }
+
+            if (play.Listeners.Length == 0)
+                return;
+
+            await using var lcmd = new MySqlCommand { Connection = conn, Transaction = tx, CommandTimeout = CommandTimeoutSeconds };
+            var values = new List<string>(play.Listeners.Length);
+            for (var i = 0; i < play.Listeners.Length; i++)
+            {
+                values.Add($"(@p, @g, @u{i})");
+                lcmd.Parameters.AddWithValue($"@u{i}", play.Listeners[i]);
+            }
+
+            lcmd.CommandText = $"INSERT IGNORE INTO play_listeners (play_id, guild_id, user_id) VALUES {string.Join(", ", values)}";
+            lcmd.Parameters.AddWithValue("@p", playId);
+            lcmd.Parameters.AddWithValue("@g", play.GuildId);
+            await lcmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task TryFlushBeforeStatsAsync()
+        {
+            if (DateTimeOffset.UtcNow < _flushBackoffUntilUtc || BufferedCount == 0)
+                return;
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { await FlushPlaysAsync(cts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
         }
 
         public async Task<Audio8GuildStats> GetGuildStatsAsync(ulong guildId, DateTime? sinceUtc = null)
         {
-            await FlushPlaysAsync().ConfigureAwait(false);
+            await TryFlushBeforeStatsAsync().ConfigureAwait(false);
             await EnsureSchemaAsync().ConfigureAwait(false);
 
             await using var conn = await ConnectAsync().ConfigureAwait(false);
@@ -420,7 +617,7 @@ namespace sblngavnav6.Audio8
 
             var topAuthors = await ReadTopAuthorsAsync(
                 conn,
-                $"SELECT author, COUNT(*) AS c FROM play_history WHERE guild_id = @g{sinceClause} AND author <> '' AND LOWER(author) NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY author ORDER BY c DESC LIMIT 5",
+                $"SELECT author, COUNT(*) AS c FROM play_history WHERE guild_id = @g{sinceClause} AND author <> '' AND author NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY author ORDER BY c DESC LIMIT 5",
                 cmd =>
                 {
                     cmd.Parameters.AddWithValue("@g", guildId);
@@ -452,7 +649,7 @@ namespace sblngavnav6.Audio8
 
         public async Task<Audio8UserStats> GetUserStatsAsync(ulong guildId, ulong userId, DateTime? sinceUtc = null)
         {
-            await FlushPlaysAsync().ConfigureAwait(false);
+            await TryFlushBeforeStatsAsync().ConfigureAwait(false);
             await EnsureSchemaAsync().ConfigureAwait(false);
 
             await using var conn = await ConnectAsync().ConfigureAwait(false);
@@ -495,7 +692,7 @@ namespace sblngavnav6.Audio8
 
             var topAuthors = await ReadTopAuthorsAsync(
                 conn,
-                $"SELECT h.author, COUNT(*) AS c FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause} AND h.author <> '' AND LOWER(h.author) NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY h.author ORDER BY c DESC LIMIT 5",
+                $"SELECT h.author, COUNT(*) AS c FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause} AND h.author <> '' AND h.author NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY h.author ORDER BY c DESC LIMIT 5",
                 cmd =>
                 {
                     cmd.Parameters.AddWithValue("@g", guildId);
@@ -543,10 +740,7 @@ namespace sblngavnav6.Audio8
 
         public void Dispose()
         {
-            if (_disposed) return;
             _disposed = true;
-            _schemaGate.Dispose();
-            _flushGate.Dispose();
         }
     }
 }
