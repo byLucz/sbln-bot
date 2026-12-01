@@ -37,10 +37,14 @@ namespace sblngavnav6.Audio8
             }
 
             var rawText = Audio8Query.StripPrefix(normalizedQuery);
+            var failedSource = normalizedQuery.StartsWith(Audio8Query.YouTubePrefix, StringComparison.OrdinalIgnoreCase) ? "youtube"
+                : normalizedQuery.StartsWith(Audio8Query.SoundCloudPrefix, StringComparison.OrdinalIgnoreCase) ? "soundcloud"
+                : normalizedQuery.StartsWith(Audio8Query.SpotifyPrefix, StringComparison.OrdinalIgnoreCase) ? "spotify"
+                : null;
 
             if (!string.IsNullOrWhiteSpace(rawText))
             {
-                var picks = await CollectPicksAsync(rawText, failedSource: null, cancellationToken).ConfigureAwait(false);
+                var picks = await CollectPicksAsync(rawText, failedSource, cancellationToken).ConfigureAwait(false);
 
                 if (await PresentAsync(guildId, channel, requestedByUserId, picks, "бро, там не нашел, но есть интересное здесь:").ConfigureAwait(false))
                     return true;
@@ -102,10 +106,12 @@ namespace sblngavnav6.Audio8
             var picks = new List<LavalinkTrack>(Audio8Constants.MaxSearchPicks);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            IEnumerable<string> prefixes = failedSource?.Trim().ToLowerInvariant() switch
+            var normalizedFailed = failedSource?.Trim().ToLowerInvariant();
+            IEnumerable<string> prefixes = normalizedFailed switch
             {
                 "spotify" => [Audio8Query.SoundCloudPrefix, Audio8Query.YouTubePrefix],
-                "youtube" => [Audio8Query.SoundCloudPrefix, Audio8Query.SpotifyPrefix, Audio8Query.YouTubePrefix],
+                "youtube" => [Audio8Query.SoundCloudPrefix, Audio8Query.SpotifyPrefix],
+                "soundcloud" => [Audio8Query.YouTubePrefix, Audio8Query.SpotifyPrefix],
                 _ => Audio8Query.Fallbacks.Select(fallback => fallback.Prefix)
             };
 
@@ -114,7 +120,7 @@ namespace sblngavnav6.Audio8
 
             Absorb(await Task.WhenAll(sources).ConfigureAwait(false));
 
-            if (picks.Count >= Audio8Constants.MaxSearchPicks)
+            if (picks.Count >= Audio8Constants.MaxSearchPicks || normalizedFailed == "youtube")
                 return picks;
 
             var variants = Audio8Query.Variants(rawText)
