@@ -21,9 +21,12 @@ namespace sblngavnav6.Audio8
     public sealed class Audio8Player : QueuedLavalinkPlayer
     {
         private readonly SemaphoreSlim _gate = new(1, 1);
+        private readonly SemaphoreSlim _nowPlayingGate = new(1, 1);
+        private readonly Lock _announceLock = new();
         private volatile TaskCompletionSource<bool> _trackStartAwaiter;
         private string _announcedKey;
         private DateTimeOffset _announcedAt;
+        private long _nowPlayingGeneration;
 
         public Audio8Player(IPlayerProperties<Audio8Player, Audio8PlayerOptions> properties)
             : base(properties)
@@ -50,6 +53,20 @@ namespace sblngavnav6.Audio8
         public string RestoredTrackId { get; set; }
 
         public DateTimeOffset? RestoredAt { get; set; }
+
+        public long NowPlayingGeneration => Interlocked.Read(ref _nowPlayingGeneration);
+
+        public long NextNowPlayingGeneration() => Interlocked.Increment(ref _nowPlayingGeneration);
+
+        public async Task RunNowPlayingAsync(Func<Task> action, CancellationToken cancellationToken = default)
+        {
+            await _nowPlayingGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try { await action().ConfigureAwait(false); }
+            finally { _nowPlayingGate.Release(); }
+        }
+
+        public void CancelTrackStartWait() =>
+            Interlocked.Exchange(ref _trackStartAwaiter, null)?.TrySetCanceled();
 
         public bool IsRestored(LavalinkTrack track) =>
             RestoredTrackId is not null && track is not null &&
@@ -98,27 +115,30 @@ namespace sblngavnav6.Audio8
 
         public Audio8Announcement ClassifyAnnouncement(LavalinkTrack track)
         {
-            if (SilentMode || TextChannelId == 0)
-                return Audio8Announcement.None;
-
-            var key = Audio8Service.TrackKey(track);
-            var now = DateTimeOffset.UtcNow;
-            var sameTrack = _announcedKey == key;
-
-            if (sameTrack && now - _announcedAt < Audio8Constants.NowPlayingDedupeWindow)
-                return Audio8Announcement.None;
-
-            _announcedAt = now;
-
-            if (sameTrack)
+            lock (_announceLock)
             {
-                PlayCount++;
-                return Audio8Announcement.Repeat;
-            }
+                if (SilentMode || TextChannelId == 0)
+                    return Audio8Announcement.None;
 
-            _announcedKey = key;
-            PlayCount = 1;
-            return Audio8Announcement.Fresh;
+                var key = Audio8Service.TrackKey(track);
+                var now = DateTimeOffset.UtcNow;
+                var sameTrack = _announcedKey == key;
+
+                if (sameTrack && now - _announcedAt < Audio8Constants.NowPlayingDedupeWindow)
+                    return Audio8Announcement.None;
+
+                _announcedAt = now;
+
+                if (sameTrack)
+                {
+                    PlayCount++;
+                    return Audio8Announcement.Repeat;
+                }
+
+                _announcedKey = key;
+                PlayCount = 1;
+                return Audio8Announcement.Fresh;
+            }
         }
 
         public void MarkAnnounced(LavalinkTrack track)
@@ -126,9 +146,12 @@ namespace sblngavnav6.Audio8
             if (track is null)
                 return;
 
-            _announcedKey = Audio8Service.TrackKey(track);
-            _announcedAt = DateTimeOffset.UtcNow;
-            PlayCount = 1;
+            lock (_announceLock)
+            {
+                _announcedKey = Audio8Service.TrackKey(track);
+                _announcedAt = DateTimeOffset.UtcNow;
+                PlayCount = 1;
+            }
         }
 
         protected override ValueTask NotifyTrackStartedAsync(ITrackQueueItem track, CancellationToken cancellationToken = default)
@@ -139,8 +162,8 @@ namespace sblngavnav6.Audio8
 
         protected override async ValueTask DisposeAsyncCore()
         {
+            CancelTrackStartWait();
             await base.DisposeAsyncCore().ConfigureAwait(false);
-            _gate.Dispose();
         }
     }
 
