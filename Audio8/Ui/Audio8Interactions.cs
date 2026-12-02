@@ -239,12 +239,12 @@ namespace sblngavnav6.Audio8
             bool showLabels = true) => (builder, _) =>
         {
             builder.WithButton(
-                showLabels ? "Скип" : null,
+                showLabels ? Audio8Constants.LabelSkip : null,
                 $"{NowPlayingId}:skip",
                 ButtonStyle.Secondary,
                 new Emoji(Audio8Constants.EmojiSkip));
             builder.WithButton(
-                showLabels ? "Луп" : null,
+                showLabels ? Audio8Constants.LabelLoop : null,
                 $"{NowPlayingId}:loop",
                 repeatEnabled ? ButtonStyle.Success : ButtonStyle.Secondary,
                 new Emoji(Audio8Constants.EmojiLoop));
@@ -258,19 +258,19 @@ namespace sblngavnav6.Audio8
                 return;
 
             builder.WithButton(
-                showLabels ? "Назад" : null,
+                showLabels ? Audio8Constants.LabelPrevious : null,
                 $"{NowPlayingId}:previous",
                 ButtonStyle.Secondary,
                 new Emoji(Audio8Constants.EmojiPrevious),
                 row: 1);
             builder.WithButton(
-                showLabels ? (paused ? "Играй" : "Пауза") : null,
+                showLabels ? (paused ? Audio8Constants.LabelResume : Audio8Constants.LabelPause) : null,
                 $"{NowPlayingId}:pause",
                 paused ? ButtonStyle.Success : ButtonStyle.Secondary,
                 new Emoji(paused ? Audio8Constants.EmojiResume : Audio8Constants.EmojiPause),
                 row: 1);
             builder.WithButton(
-                showLabels ? "Лист" : null,
+                showLabels ? Audio8Constants.LabelQueue : null,
                 $"{NowPlayingId}:queue",
                 ButtonStyle.Secondary,
                 new Emoji(Audio8Constants.EmojiQueue),
@@ -279,7 +279,7 @@ namespace sblngavnav6.Audio8
             if (showLike)
             {
                 var label = showLabels
-                    ? (likeCount > 0 ? $"Лайк ({likeCount})" : "Лайк")
+                    ? (likeCount > 0 ? $"{Audio8Constants.LabelLike} ({likeCount})" : Audio8Constants.LabelLike)
                     : (likeCount > 0 ? likeCount.ToString() : null);
 
                 builder.WithButton(
@@ -291,41 +291,32 @@ namespace sblngavnav6.Audio8
             }
         };
 
-        public static Action<ComponentBuilder, int> SpotifyLikePicks(int count) => (builder, _) =>
-        {
-            for (var index = 0; index < count; index++)
-                builder.WithButton(null, $"{SpotifyLikePickId}:{index}", ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiNumbers[index]));
-        };
+        public static Action<ComponentBuilder, int> SpotifyLikePicks(int count) => Numbered(SpotifyLikePickId, count);
 
-        public static Action<ComponentBuilder, int> LikesCard(string playlistUrl, ulong ownerId) => (builder, _) =>
-        {
-            builder.WithButton("Включить в войс", $"{LikesPlayId}:{ownerId}", ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiResume));
-            builder.WithButton("Открыть в Spotify", style: ButtonStyle.Link, url: playlistUrl);
-        };
+        public static Action<ComponentBuilder, int> LikesCard(ulong ownerId) => (builder, _) =>
+            builder.WithButton(Audio8Constants.LabelPlayNow, $"{LikesPlayId}:{ownerId}", ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiResume));
 
         public static Action<ComponentBuilder, int> Hoist() => (builder, _) =>
-            builder.WithButton("В начало листа", HoistId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiHoist));
+            builder.WithButton(Audio8Constants.LabelHoist, HoistId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiHoist));
 
-        public static Action<ComponentBuilder, int> Picks(int count) => (builder, _) =>
-        {
-            for (var index = 0; index < count; index++)
-                builder.WithButton(null, $"{PickId}:{index}", ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiNumbers[index]));
-        };
+        public static Action<ComponentBuilder, int> Picks(int count) => Numbered(PickId, count);
 
         public static Action<ComponentBuilder, int> VoteSkip() => (builder, _) =>
-            builder.WithButton("Пропустить озвучку", VoteSkipId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiSkip));
+            builder.WithButton(Audio8Constants.LabelVoteSkip, VoteSkipId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiSkip));
 
         public static Action<ComponentBuilder, int> SkipToTrack() => (builder, _) =>
-            builder.WithButton("Включить сейчас", SkipToTrackId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiSkip));
+            builder.WithButton(Audio8Constants.LabelPlayNow, SkipToTrackId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiSkip));
 
-        public static Action<ComponentBuilder, int> RecentPlaylists(int count) => (builder, _) =>
-        {
-            for (var index = 0; index < count; index++)
-                builder.WithButton(null, $"{RecentPlaylistId}:{index}", ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiNumbers[index]));
-        };
+        public static Action<ComponentBuilder, int> RecentPlaylists(int count) => Numbered(RecentPlaylistId, count);
 
         public static Action<ComponentBuilder, int> QueuePick() => (builder, _) =>
-            builder.WithButton("Выбрать трек", QueuePickId, ButtonStyle.Secondary, new Emoji("🎯"), row: 1);
+            builder.WithButton(Audio8Constants.LabelQueuePick, QueuePickId, ButtonStyle.Secondary, new Emoji("🎯"), row: 1);
+
+        private static Action<ComponentBuilder, int> Numbered(string prefix, int count) => (builder, _) =>
+        {
+            for (var index = 0; index < count; index++)
+                builder.WithButton(null, $"{prefix}:{index}", ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiNumbers[index]));
+        };
     }
 
     internal sealed class Audio8Interactions : IDisposable
@@ -940,7 +931,7 @@ namespace sblngavnav6.Audio8
                   (outcome.IsNewPlaylist ? "\nОткрой ссылку и добавь плейлист к себе, все новые лайки будут появляться там автоматически" : "")
                 : $"💔 Убрал {trackLabel} из [твоего плейлиста]({outcome.PlaylistUrl})";
 
-            var linkButton = new ComponentBuilder().WithButton("Открыть в Spotify", style: ButtonStyle.Link, url: outcome.PlaylistUrl).Build();
+            var linkButton = new ComponentBuilder().WithButton(Audio8Constants.LabelOpenSpotify, style: ButtonStyle.Link, url: outcome.PlaylistUrl).Build();
             return (description, linkButton);
         }
 

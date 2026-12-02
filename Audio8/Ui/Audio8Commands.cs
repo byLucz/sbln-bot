@@ -791,7 +791,7 @@ namespace sblngavnav6.Audio8
                 Context.Channel,
                 await Audio8Embeds.Accent("лайки",
                     $"❤️ **[Плейлист {name}]({playlist.Value.PlaylistUrl})**\nТреков в плейлисте: **{playlist.Value.Count}**"),
-                Audio8Controls.LikesCard(playlist.Value.PlaylistUrl, Context.User.Id));
+                Audio8Controls.LikesCard(Context.User.Id));
         }
 
         [Command("музстат")]
