@@ -78,6 +78,8 @@ namespace sblngavnav6.Audio8
         private string _refreshToken = Global.Vars.Cfg.spotifyRefreshToken;
         private bool _refreshTokenLoaded;
         private long _rateLimitedUntilTicks;
+        private long _autoMatches;
+        private long _choicePrompts;
         private volatile bool _disposed;
 
         public Audio8SpotifyService(IHttpClientFactory httpClientFactory, Audio8Db db)
@@ -87,6 +89,10 @@ namespace sblngavnav6.Audio8
         }
 
         public int ResolvedCacheCount => _resolvedCache.Count;
+
+        public long AutoMatchesCount => Interlocked.Read(ref _autoMatches);
+
+        public long ChoicePromptsCount => Interlocked.Read(ref _choicePrompts);
 
         public int RateLimitRemainingSeconds
         {
@@ -366,10 +372,12 @@ namespace sblngavnav6.Audio8
 
             if (confident)
             {
+                Interlocked.Increment(ref _autoMatches);
                 CacheResolvedTrack(key, top.Candidate);
                 return new SpotifyMatchResult(top.Candidate, []);
             }
 
+            Interlocked.Increment(ref _choicePrompts);
             return new SpotifyMatchResult(null, ranked.Select(x => x.Candidate).ToArray());
         }
 

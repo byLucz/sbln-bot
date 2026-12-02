@@ -330,6 +330,45 @@ namespace sblngavnav6.Audio8
             Convert.ToInt32(await ScalarAsync("SELECT COUNT(*) FROM spotify_likes WHERE user_id = @u",
                 cmd => cmd.Parameters.AddWithValue("@u", userId)).ConfigureAwait(false));
 
+        private (long Plays, long Likes, DateTimeOffset At)? _totalsCache;
+
+        public async Task<(long Plays, long Likes, bool Available)> GetTotalsAsync(CancellationToken cancellationToken = default)
+        {
+            if (_disposed || !Configured)
+                return (0, 0, false);
+
+            var now = DateTimeOffset.UtcNow;
+            lock (_bufferLock)
+            {
+                if (_totalsCache is { } cached && now - cached.At < TimeSpan.FromSeconds(60))
+                    return (cached.Plays, cached.Likes, true);
+            }
+
+            try
+            {
+                await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
+                await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
+                await using var cmd = new MySqlCommand(
+                    "SELECT (SELECT COUNT(*) FROM play_history), (SELECT COUNT(*) FROM spotify_likes)",
+                    conn) { CommandTimeout = CommandTimeoutSeconds };
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    return (0, 0, false);
+
+                var plays = reader.IsDBNull(0) ? 0L : reader.GetInt64(0);
+                var likes = reader.IsDBNull(1) ? 0L : reader.GetInt64(1);
+
+                lock (_bufferLock)
+                    _totalsCache = (plays, likes, DateTimeOffset.UtcNow);
+
+                return (plays, likes, true);
+            }
+            catch (Exception ex) when (ex is MySqlException or TimeoutException)
+            {
+                return (0, 0, false);
+            }
+        }
+
         public void EnqueuePlay(ulong guildId, LavalinkTrack track, IReadOnlyList<ulong> listenerIds)
         {
             if (_disposed || !Configured || track is null)
