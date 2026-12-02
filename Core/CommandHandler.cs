@@ -199,9 +199,15 @@ namespace sblngavnav6.Core
 
                 if (!result.IsSuccess)
                 {
+                    var reason = result.Error == CommandError.UnknownCommand
+                        ? Truncate(CollapseSpaces(context.Message.Content), 120)
+                        : result.ErrorReason;
+                    if (string.IsNullOrWhiteSpace(reason))
+                        reason = result.ErrorReason;
+
                     await LoggingService.LogInformationAsync(
                         "COMND",
-                        $"Команда завершилась с ошибкой. User={userId}, Error={result.Error}, Reason={result.ErrorReason}");
+                        $"Команда завершилась с ошибкой. User={userId}, Error={result.Error}, Reason={reason}");
                 }
             }
             catch (Exception ex)
