@@ -23,15 +23,20 @@ namespace sblngavnav6.Audio8
         private readonly SemaphoreSlim _gate = new(1, 1);
         private readonly SemaphoreSlim _nowPlayingGate = new(1, 1);
         private readonly Lock _announceLock = new();
+        private readonly Lock _panelLock = new();
+        private Func<Audio8Player, Task> _onDisposing;
         private volatile TaskCompletionSource<bool> _trackStartAwaiter;
         private string _announcedKey;
         private DateTimeOffset _announcedAt;
         private long _nowPlayingGeneration;
 
-        public Audio8Player(IPlayerProperties<Audio8Player, Audio8PlayerOptions> properties)
+        public Audio8Player(
+            IPlayerProperties<Audio8Player, Audio8PlayerOptions> properties,
+            Func<Audio8Player, Task> onDisposing = null)
             : base(properties)
         {
             TextChannelId = properties.Options.Value.TextChannelId;
+            _onDisposing = onDisposing;
         }
 
         public ulong TextChannelId { get; set; }
@@ -57,6 +62,26 @@ namespace sblngavnav6.Audio8
         public long NowPlayingGeneration => Interlocked.Read(ref _nowPlayingGeneration);
 
         public long NextNowPlayingGeneration() => Interlocked.Increment(ref _nowPlayingGeneration);
+
+        internal IUserMessage[] DetachPanels()
+        {
+            NextNowPlayingGeneration();
+            NowPlayingExpanded = false;
+            lock (_panelLock)
+            {
+                var np = NowPlayingMessage;
+                var q = QueueMessage;
+                NowPlayingMessage = null;
+                QueueMessage = null;
+                return (np, q) switch
+                {
+                    (null, null) => [],
+                    (not null, null) => [np],
+                    (null, not null) => [q],
+                    _ => [np, q]
+                };
+            }
+        }
 
         public async Task RunNowPlayingAsync(Func<Task> action, CancellationToken cancellationToken = default)
         {
@@ -163,7 +188,9 @@ namespace sblngavnav6.Audio8
         protected override async ValueTask DisposeAsyncCore()
         {
             CancelTrackStartWait();
+            var cleanup = Interlocked.Exchange(ref _onDisposing, null)?.Invoke(this) ?? Task.CompletedTask;
             await base.DisposeAsyncCore().ConfigureAwait(false);
+            await cleanup.ConfigureAwait(false);
         }
     }
 

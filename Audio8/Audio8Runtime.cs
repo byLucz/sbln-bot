@@ -225,7 +225,7 @@ namespace sblngavnav6.Audio8
                 Audio8Constants.LogSource,
                 $"Войс опустел, отключаюсь g={args.Player.GuildId}");
 
-            await _service.LeaveAsync(args.Player.GuildId).ConfigureAwait(false);
+            await _service.LeaveAsync(args.Player.GuildId, fallbackPlayer: args.Player as Audio8Player).ConfigureAwait(false);
         }
 
         public async Task StartAsync(CancellationToken cancellationToken = default)
