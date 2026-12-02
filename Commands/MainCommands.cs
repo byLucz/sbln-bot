@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using Discord.WebSocket;
 using DiscordTelegramFrontier;
@@ -13,9 +13,9 @@ using System.Diagnostics;
 using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
-using static sblngavnav6.Common.CommonUtils.Chat;
-using static sblngavnav6.Common.CommonUtils.Text;
-using static sblngavnav6.Common.CommonUtils.Time;
+using static sblngavnav6.Common.Utils.Chat;
+using static sblngavnav6.Common.Utils.Text;
+using static sblngavnav6.Common.Utils.Time;
 
 namespace sblngavnav6.Commands;
 

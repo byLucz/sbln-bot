@@ -10,7 +10,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using static sblngavnav6.Common.CommonUtils.Text;
+using static sblngavnav6.Common.Utils.Text;
+using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
@@ -112,7 +113,7 @@ namespace sblngavnav6.Audio8
         public static bool SupportsTrack(LavalinkTrack track) =>
             track is not null
             && track.SourceName is not ("flowery" or "flowery-tts" or "local" or "http" or "https")
-            && track.Identifier?.StartsWith("ftts://", StringComparison.OrdinalIgnoreCase) != true
+            && track.Identifier?.StartsWith(Prefixes.TtsScheme, StringComparison.OrdinalIgnoreCase) != true
             && !string.Equals(track.Author, "Discord", StringComparison.OrdinalIgnoreCase)
             && track.Uri?.Host.Equals("cdn.discordapp.com", StringComparison.OrdinalIgnoreCase) != true
             && track.Uri?.Host.Equals("media.discordapp.net", StringComparison.OrdinalIgnoreCase) != true;
@@ -138,7 +139,7 @@ namespace sblngavnav6.Audio8
             }
             catch (DbException ex)
             {
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Spotify подсчёт лайков недоступен: {ex.Message}").ConfigureAwait(false);
+                await LoggingService.LogWarningAsync(LogSource, $"Spotify подсчёт лайков недоступен: {ex.Message}").ConfigureAwait(false);
                 return 0;
             }
         }
@@ -208,8 +209,8 @@ namespace sblngavnav6.Audio8
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException or DbException)
             {
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Spotify лайк не сработал u={userId}: {ex.Message}").ConfigureAwait(false);
-                return SpotifyLikeOutcome.Failed($"Spotify отказал: {CommonUtils.Web.BriefError(ex.Message, 140)}");
+                await LoggingService.LogWarningAsync(LogSource, $"Spotify лайк не сработал u={userId}: {ex.Message}").ConfigureAwait(false);
+                return SpotifyLikeOutcome.Failed($"Spotify отказал: {Utils.Web.BriefError(ex.Message, 140)}");
             }
             finally
             {
@@ -241,8 +242,8 @@ namespace sblngavnav6.Audio8
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException or DbException)
             {
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Spotify лайк не сработал u={userId}: {ex.Message}").ConfigureAwait(false);
-                return SpotifyLikeOutcome.Failed($"Spotify отказал: {CommonUtils.Web.BriefError(ex.Message, 140)}");
+                await LoggingService.LogWarningAsync(LogSource, $"Spotify лайк не сработал u={userId}: {ex.Message}").ConfigureAwait(false);
+                return SpotifyLikeOutcome.Failed($"Spotify отказал: {Utils.Web.BriefError(ex.Message, 140)}");
             }
             finally
             {
@@ -626,7 +627,7 @@ namespace sblngavnav6.Audio8
             throw new InvalidOperationException($"remove item {response.Error}: {ExtractError(response.Body)}");
         }
 
-        private async Task<CommonUtils.Web.ApiResponse> SendApiAsync(HttpMethod method, string route, JsonNode jsonBody = null)
+        private async Task<Utils.Web.ApiResponse> SendApiAsync(HttpMethod method, string route, JsonNode jsonBody = null)
         {
             string failedToken = null;
 
@@ -641,7 +642,7 @@ namespace sblngavnav6.Audio8
 
                 var token = await GetAccessTokenAsync(failedToken).ConfigureAwait(false);
 
-                var response = await CommonUtils.Web.SendAsync(
+                var response = await Utils.Web.SendAsync(
                     _httpClientFactory,
                     "Spotify",
                     ApiBaseUrl,
@@ -696,7 +697,7 @@ namespace sblngavnav6.Audio8
                     }
                     catch (DbException ex)
                     {
-                        await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Не прочитал refresh_token из БД: {ex.Message}").ConfigureAwait(false);
+                        await LoggingService.LogWarningAsync(LogSource, $"Не прочитал refresh_token из БД: {ex.Message}").ConfigureAwait(false);
                     }
 
                     _refreshTokenLoaded = true;
@@ -712,7 +713,7 @@ namespace sblngavnav6.Audio8
                 var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(
                     $"{Global.Vars.Cfg.spotifyClientId.Trim()}:{Global.Vars.Cfg.spotifyClientSecret.Trim()}"));
 
-                var response = await CommonUtils.Web.SendAsync(
+                var response = await Utils.Web.SendAsync(
                     _httpClientFactory,
                     "SpotifyAuth",
                     AuthBaseUrl,
@@ -748,11 +749,11 @@ namespace sblngavnav6.Audio8
                     try
                     {
                         await _db.SetSpotifyStateAsync(RefreshTokenStateKey, rotatedRefresh).ConfigureAwait(false);
-                        await LoggingService.LogInformationAsync(Audio8Constants.LogSource, "Spotify обновил refresh_token, сохранил в БД").ConfigureAwait(false);
+                        await LoggingService.LogInformationAsync(LogSource, "Spotify обновил refresh_token, сохранил в БД").ConfigureAwait(false);
                     }
                     catch (DbException ex)
                     {
-                        await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Spotify обновил refresh_token, но сохранить в БД не удалось: {ex.Message}").ConfigureAwait(false);
+                        await LoggingService.LogWarningAsync(LogSource, $"Spotify обновил refresh_token, но сохранить в БД не удалось: {ex.Message}").ConfigureAwait(false);
                     }
                 }
 

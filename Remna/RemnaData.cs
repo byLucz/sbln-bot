@@ -55,7 +55,7 @@ public sealed class RemnaNode
     public double? TrafficLimitBytes { get; set; }
     public string CountryCode { get; set; }
 
-    public string DisplayName => CommonUtils.Text.Flag(CountryCode) is { Length: > 0 } flag && Name?.Contains(flag) != true
+    public string DisplayName => Utils.Text.Flag(CountryCode) is { Length: > 0 } flag && Name?.Contains(flag) != true
         ? $"{flag} {Name}"
         : Name;
     public int? UsersOnline { get; set; }

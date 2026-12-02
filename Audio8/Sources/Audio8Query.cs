@@ -1,7 +1,8 @@
-﻿using Lavalink4NET.Rest.Entities.Tracks;
+using Lavalink4NET.Rest.Entities.Tracks;
 using System.Text;
 using System.Text.RegularExpressions;
-using static sblngavnav6.Common.CommonUtils.Text;
+using static sblngavnav6.Common.Utils.Text;
+using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
@@ -13,38 +14,33 @@ namespace sblngavnav6.Audio8
 
     internal static partial class Audio8Query
     {
-        public const string YouTubePrefix = "ytsearch:";
-        public const string SoundCloudPrefix = "scsearch:";
-        public const string SpotifyPrefix = "spsearch:";
-        public const string TtsPrefix = "ftts:";
-
         public static readonly (string Prefix, string Name)[] Fallbacks =
         [
-            (YouTubePrefix, "YouTube"),
-            (SoundCloudPrefix, "SoundCloud"),
-            (SpotifyPrefix, "Spotify")
+            (Prefixes.YouTube, "YouTube"),
+            (Prefixes.SoundCloud, "SoundCloud"),
+            (Prefixes.Spotify, "Spotify")
         ];
 
         public static string DisplayName(string prefix) => prefix switch
         {
-            SpotifyPrefix => "Spotify",
-            SoundCloudPrefix => "SoundCloud",
+            Prefixes.Spotify => "Spotify",
+            Prefixes.SoundCloud => "SoundCloud",
             _ => "YouTube"
         };
 
         public static string TryParsePrefix(string input) => input?.Trim().ToLowerInvariant() switch
         {
-            "ютуб" or "ют" or "yt" or "youtube" => YouTubePrefix,
-            "спотик" or "спотифай" or "споти" or "sp" or "spotify" => SpotifyPrefix,
-            "склауд" or "саундклауд" or "ск" or "sc" or "soundcloud" => SoundCloudPrefix,
+            "ютуб" or "ют" or "yt" or "youtube" => Prefixes.YouTube,
+            "спотик" or "спотифай" or "споти" or "sp" or "spotify" => Prefixes.Spotify,
+            "склауд" or "саундклауд" or "ск" or "sc" or "soundcloud" => Prefixes.SoundCloud,
             _ => null
         };
 
         public static bool HasKnownPrefix(string query) =>
-            query.StartsWith(YouTubePrefix, StringComparison.OrdinalIgnoreCase) ||
-            query.StartsWith(SoundCloudPrefix, StringComparison.OrdinalIgnoreCase) ||
-            query.StartsWith(SpotifyPrefix, StringComparison.OrdinalIgnoreCase) ||
-            query.StartsWith(TtsPrefix, StringComparison.OrdinalIgnoreCase);
+            query.StartsWith(Prefixes.YouTube, StringComparison.OrdinalIgnoreCase) ||
+            query.StartsWith(Prefixes.SoundCloud, StringComparison.OrdinalIgnoreCase) ||
+            query.StartsWith(Prefixes.Spotify, StringComparison.OrdinalIgnoreCase) ||
+            query.StartsWith(Prefixes.Tts, StringComparison.OrdinalIgnoreCase);
 
         private static bool IsHttpUri(string value, out Uri uri) =>
             Uri.TryCreate(value, UriKind.Absolute, out uri)
@@ -72,13 +68,13 @@ namespace sblngavnav6.Audio8
             if (isUrl)
                 return IsAllowedUrl(trimmed) ? trimmed : string.Empty;
 
-            if (trimmed.StartsWith(TtsPrefix, StringComparison.OrdinalIgnoreCase))
+            if (trimmed.StartsWith(Prefixes.Tts, StringComparison.OrdinalIgnoreCase))
                 return string.Empty;
 
-            if (trimmed.StartsWith(SoundCloudPrefix, StringComparison.OrdinalIgnoreCase))
+            if (trimmed.StartsWith(Prefixes.SoundCloud, StringComparison.OrdinalIgnoreCase))
             {
-                var scRest = SanitizeReserveQuery(trimmed[SoundCloudPrefix.Length..], isUrl: false);
-                return string.IsNullOrEmpty(scRest) ? string.Empty : SoundCloudPrefix + scRest;
+                var scRest = SanitizeReserveQuery(trimmed[Prefixes.SoundCloud.Length..], isUrl: false);
+                return string.IsNullOrEmpty(scRest) ? string.Empty : Prefixes.SoundCloud + scRest;
             }
 
             if (HasKnownPrefix(trimmed))
@@ -101,10 +97,10 @@ namespace sblngavnav6.Audio8
 
         public static (string Name, bool IsUrl) Detect(string query)
         {
-            if (query.StartsWith(YouTubePrefix, StringComparison.OrdinalIgnoreCase)) return ("YouTube", false);
-            if (query.StartsWith(SoundCloudPrefix, StringComparison.OrdinalIgnoreCase)) return ("SoundCloud", false);
-            if (query.StartsWith(SpotifyPrefix, StringComparison.OrdinalIgnoreCase)) return ("Spotify", false);
-            if (query.StartsWith(TtsPrefix, StringComparison.OrdinalIgnoreCase)) return ("TTS", true);
+            if (query.StartsWith(Prefixes.YouTube, StringComparison.OrdinalIgnoreCase)) return ("YouTube", false);
+            if (query.StartsWith(Prefixes.SoundCloud, StringComparison.OrdinalIgnoreCase)) return ("SoundCloud", false);
+            if (query.StartsWith(Prefixes.Spotify, StringComparison.OrdinalIgnoreCase)) return ("Spotify", false);
+            if (query.StartsWith(Prefixes.Tts, StringComparison.OrdinalIgnoreCase)) return ("TTS", true);
 
             if (IsHttpUri(query, out var uri))
             {
@@ -231,7 +227,7 @@ namespace sblngavnav6.Audio8
             var query = raw ?? string.Empty;
             var trimmed = query.Trim();
 
-            if (trimmed.StartsWith("ftts://", StringComparison.OrdinalIgnoreCase))
+            if (trimmed.StartsWith(Prefixes.TtsScheme, StringComparison.OrdinalIgnoreCase))
             {
                 query = NormalizeTts(trimmed).Replace("%", "%25", StringComparison.Ordinal);
                 return new Audio8QueryPlan(query, 0, null, null);
@@ -300,9 +296,9 @@ namespace sblngavnav6.Audio8
             var isUrl = IsHttpUri(query, out _);
 
             if (!isUrl && SpotifyPrefixRegex().IsMatch(query))
-                query = Audio8Query.SpotifyPrefix + SpotifyPrefixRegex().Replace(query, string.Empty).Trim();
+                query = Prefixes.Spotify + SpotifyPrefixRegex().Replace(query, string.Empty).Trim();
             else if (!isUrl && SoundCloudPrefixRegex().IsMatch(query))
-                query = Audio8Query.SoundCloudPrefix + SoundCloudPrefixRegex().Replace(query, string.Empty).Trim();
+                query = Prefixes.SoundCloud + SoundCloudPrefixRegex().Replace(query, string.Empty).Trim();
             else if (!isUrl && !Audio8Query.HasKnownPrefix(query))
                 query = defaultPrefix + query;
 
@@ -337,9 +333,7 @@ namespace sblngavnav6.Audio8
 
         private static string NormalizeTts(string query)
         {
-            const string prefix = "ftts://";
-
-            var rest = query[prefix.Length..].Trim();
+            var rest = query[Prefixes.TtsScheme.Length..].Trim();
             if (string.IsNullOrWhiteSpace(rest))
                 return query;
 
@@ -348,7 +342,7 @@ namespace sblngavnav6.Audio8
 
             rest = CollapseSpaces(rest);
 
-            return prefix + Uri.EscapeDataString(rest);
+            return Prefixes.TtsScheme + Uri.EscapeDataString(rest);
         }
 
         private static Dictionary<string, string> ParseQuery(string query)

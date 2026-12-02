@@ -1,9 +1,9 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using DiscordTelegramFrontier;
 using sblngavnav6.Common;
 using System.Text;
-using static sblngavnav6.Common.CommonUtils.Chat;
+using static sblngavnav6.Common.Utils.Chat;
 
 namespace sblngavnav6.Commands;
 
@@ -71,7 +71,7 @@ public class GamesCommands : ModuleBase<SocketCommandContext>
         var strengths = new int[racers.Length];
 
         for (var i = 0; i < racers.Length; i++)
-            strengths[i] = CommonUtils.RandomNumber(5, 7);
+            strengths[i] = Utils.RandomNumber(5, 7);
 
         var message = await ReplyAsync("на старт...");
 
@@ -89,7 +89,7 @@ public class GamesCommands : ModuleBase<SocketCommandContext>
         {
             for (var i = 0; i < progresses.Length; i++)
             {
-                progresses[i] = Math.Min(RaceLength, progresses[i] + CommonUtils.RandomNumber(1, strengths[i] - 1));
+                progresses[i] = Math.Min(RaceLength, progresses[i] + Utils.RandomNumber(1, strengths[i] - 1));
 
                 if (progresses[i] >= RaceLength)
                     finished.Add(i);

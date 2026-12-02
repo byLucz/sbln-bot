@@ -4,6 +4,7 @@ using sblngavnav6.Data;
 using sblngavnav6.Services;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
@@ -46,7 +47,7 @@ namespace sblngavnav6.Audio8
         public static bool Covers(LavalinkTrack track) =>
             track is not null
             && track.SourceName is not ("http" or "local" or "flowery" or "flowery-tts")
-            && track.Identifier?.StartsWith("ftts://", StringComparison.OrdinalIgnoreCase) != true;
+            && track.Identifier?.StartsWith(Prefixes.TtsScheme, StringComparison.OrdinalIgnoreCase) != true;
 
         public static bool IsReserveTrack(LavalinkTrack track) =>
             Configured
@@ -65,15 +66,15 @@ namespace sblngavnav6.Audio8
             const string route = "/health";
             var watch = System.Diagnostics.Stopwatch.StartNew();
 
-            var response = await CommonUtils.Web.SendAsync(
+            var response = await Utils.Web.SendAsync(
                 _httpClientFactory, "YtAgent", baseUri.ToString(), HttpMethod.Get, route, HealthTimeout,
-                request => CommonUtils.Web.SignAgent(request, baseUri, route, Global.Vars.Cfg.remnaAgentToken),
+                request => Utils.Web.SignAgent(request, baseUri, route, Global.Vars.Cfg.remnaAgentToken),
                 cancellationToken).ConfigureAwait(false);
 
             if (!response.Ok)
                 return response.Failure == HttpRequestError.ResponseEnded
                     ? "⚠️ неверный токен, сбиты часы или агент не обновлён"
-                    : $"❌ {CommonUtils.Web.BriefError(response.Error, 60)}";
+                    : $"❌ {Utils.Web.BriefError(response.Error, 60)}";
 
             try
             {
@@ -83,7 +84,7 @@ namespace sblngavnav6.Audio8
 
                 return $"✅ на связи, `{watch.ElapsedMilliseconds}ms`\n" +
                        $"yt-dlp `{info?["ytdlp"]?.GetValue<string>() ?? "?"}`\n" +
-                       $"кеш `{CommonUtils.Text.Bytes(cache)}` / `{CommonUtils.Text.Bytes(limit)}`\n" +
+                       $"кеш `{Utils.Text.Bytes(cache)}` / `{Utils.Text.Bytes(limit)}`\n" +
                        $"cookies: `{(info?["cookies"]?.GetValue<bool>() == true ? "есть, 18+ доступны" : "нет")}`";
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
@@ -101,15 +102,15 @@ namespace sblngavnav6.Audio8
             var baseUri = BaseUri;
             var route = $"/resolve?q={Uri.EscapeDataString(query.Trim())}";
 
-            var response = await CommonUtils.Web.SendAsync(
+            var response = await Utils.Web.SendAsync(
                 _httpClientFactory, "YtAgent", baseUri.ToString(), HttpMethod.Get, route, ResolveTimeout,
-                request => CommonUtils.Web.SignAgent(request, baseUri, route, token),
+                request => Utils.Web.SignAgent(request, baseUri, route, token),
                 cancellationToken).ConfigureAwait(false);
 
             if (!response.Ok)
             {
                 var error = Explain(response);
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource,
+                await LoggingService.LogWarningAsync(LogSource,
                     $"Резерв не нашёл \"{query}\": {error}").ConfigureAwait(false);
                 return (null, error);
             }
@@ -118,7 +119,7 @@ namespace sblngavnav6.Audio8
             try { info = JsonNode.Parse(response.Body); }
             catch (JsonException ex)
             {
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Резерв ответил кривым JSON: {ex.Message}").ConfigureAwait(false);
+                await LoggingService.LogWarningAsync(LogSource, $"Резерв ответил кривым JSON: {ex.Message}").ConfigureAwait(false);
                 return (null, "агент ответил кривым JSON");
             }
 
@@ -128,12 +129,12 @@ namespace sblngavnav6.Audio8
 
             var expires = DateTimeOffset.UtcNow.Add(LinkLifetime).ToUnixTimeSeconds().ToString();
             var path = $"/audio/{Uri.EscapeDataString(id)}";
-            var audio = new Uri(baseUri, $"{path}?exp={expires}&sig={CommonUtils.Web.AgentSignature(token, path, expires)}");
+            var audio = new Uri(baseUri, $"{path}?exp={expires}&sig={Utils.Web.AgentSignature(token, path, expires)}");
 
             var track = await _service.LoadFirstAsync(audio.ToString(), cancellationToken).ConfigureAwait(false);
             if (track is null)
             {
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Lavalink не открыл резервный трек {id}").ConfigureAwait(false);
+                await LoggingService.LogWarningAsync(LogSource, $"Lavalink не открыл резервный трек {id}").ConfigureAwait(false);
                 return (null, "Lavalink не открыл скачанный трек");
             }
 
@@ -166,12 +167,12 @@ namespace sblngavnav6.Audio8
             ("sign in to confirm your age", "видео 18+, нужны cookies аккаунта")
         ];
 
-        private static string Explain(CommonUtils.Web.ApiResponse response)
+        private static string Explain(Utils.Web.ApiResponse response)
         {
             if (response.Status is null)
                 return response.Failure == HttpRequestError.ResponseEnded
                     ? "агент сбросил запрос: неверный токен, сбиты часы или агент не обновлён"
-                    : $"агент недоступен: {CommonUtils.Web.BriefError(response.Error, 60)}";
+                    : $"агент недоступен: {Utils.Web.BriefError(response.Error, 60)}";
 
             string raw;
             try { raw = JsonNode.Parse(response.Body)?["error"]?.GetValue<string>(); }
@@ -181,7 +182,7 @@ namespace sblngavnav6.Audio8
                 return response.Error;
 
             var hint = Hints.FirstOrDefault(item => raw.Contains(item.Marker, StringComparison.OrdinalIgnoreCase)).Hint;
-            var text = CommonUtils.Text.Truncate(raw.Replace("ERROR: ", "").Replace("WARNING: ", ""), 180);
+            var text = Utils.Text.Truncate(raw.Replace("ERROR: ", "").Replace("WARNING: ", ""), 180);
             return hint is null ? text : $"{hint}\n`{text}`";
         }
     }

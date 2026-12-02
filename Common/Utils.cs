@@ -1,9 +1,9 @@
-﻿using Discord;
+using Discord;
 using Discord.Net;
 
 namespace sblngavnav6.Common
 {
-    public static class CommonUtils
+    public static class Utils
     {
         public static class Chat
         {

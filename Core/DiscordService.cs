@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.WebSocket;
 using DiscordTelegramFrontier;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,7 +11,7 @@ using sblngavnav6.Remna;
 using sblngavnav6.Services;
 using sblngavnav6.TwitchService;
 using System.Runtime.InteropServices;
-using static sblngavnav6.Common.CommonUtils.Time;
+using static sblngavnav6.Common.Utils.Time;
 
 namespace sblngavnav6.Core
 {

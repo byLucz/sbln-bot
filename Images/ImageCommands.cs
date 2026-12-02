@@ -5,8 +5,8 @@ using SkiaSharp;
 using sblngavnav6.Common;
 using sblngavnav6.GVR;
 using sblngavnav6.Services;
-using static sblngavnav6.Common.CommonUtils.Chat;
-using static sblngavnav6.Common.CommonUtils.Text;
+using static sblngavnav6.Common.Utils.Chat;
+using static sblngavnav6.Common.Utils.Text;
 
 namespace sblngavnav6.Images
 {
@@ -25,7 +25,7 @@ namespace sblngavnav6.Images
         public ImageCommands(IHttpClientFactory httpClientFactory, GVRMessagesHandler gvr)
         {
             _gvr = gvr;
-            _http = httpClientFactory.CreateClient(CommonUtils.Web.PublicClient);
+            _http = httpClientFactory.CreateClient(Utils.Web.PublicClient);
             _http.Timeout = TimeSpan.FromSeconds(15);
         }
 
@@ -73,7 +73,7 @@ namespace sblngavnav6.Images
                 return;
             }
 
-            var headsWins = CommonUtils.RandomNumber(0, 1) == 0;
+            var headsWins = Utils.RandomNumber(0, 1) == 0;
             var headsBytes = await AvatarBytesAsync(heads);
             var tailsBytes = await AvatarBytesAsync(tails);
 
@@ -303,7 +303,7 @@ namespace sblngavnav6.Images
 
             foreach (var url in candidates.Where(url => !string.IsNullOrWhiteSpace(url)).Distinct().Take(MaxUrlCandidates))
             {
-                var bytes = await CommonUtils.Web.DownloadAsync(_http, url, ImageTools.MaxSourceBytes);
+                var bytes = await Utils.Web.DownloadAsync(_http, url, ImageTools.MaxSourceBytes);
                 if (ImageTools.CanDecode(bytes))
                     return bytes;
             }
@@ -321,7 +321,7 @@ namespace sblngavnav6.Images
             string.Join(" ", Words(args).Where(word => EmbedHandler.Link(word) is null && !MentionUtils.TryParseUser(word, out _)));
 
         private Task<byte[]> AvatarBytesAsync(IUser user) =>
-            CommonUtils.Web.DownloadAsync(_http, user is IGuildUser member ? GuildAvatar(member) : Avatar(user, 256), ImageTools.MaxSourceBytes);
+            Utils.Web.DownloadAsync(_http, user is IGuildUser member ? GuildAvatar(member) : Avatar(user, 256), ImageTools.MaxSourceBytes);
 
         private async Task FailAsync(string reason) =>
             await ReplyAsync(embed: await EmbedHandler.CreateErrorEmbed(_command, reason));

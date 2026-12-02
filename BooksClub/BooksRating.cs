@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Interactions;
 using Discord.WebSocket;
 using sblngavnav6.Common;
@@ -63,7 +63,7 @@ namespace sblngavnav6.BooksClub
             if (filled == Criteria.Length)
             {
                 var final = Final(scores);
-                total = $"**{final}** // {CommonUtils.GetScoreEmoji(final)}";
+                total = $"**{final}** // {Utils.GetScoreEmoji(final)}";
             }
             else
             {
@@ -126,7 +126,7 @@ namespace sblngavnav6.BooksClub
                 Fields = Criteria
                     .Select((criterion, index) => new EmbedFieldSpec($"{criterion.Emoji} {criterion.Name}", scores[index].ToString(), true))
                     .Prepend(new EmbedFieldSpec("📢 Оценка пользователя", userName))
-                    .Append(new EmbedFieldSpec("⭐ Итоговый балл", $"{final} // {CommonUtils.GetScoreEmoji(final)}"))
+                    .Append(new EmbedFieldSpec("⭐ Итоговый балл", $"{final} // {Utils.GetScoreEmoji(final)}"))
                     .ToArray(),
                 Footer = BooksClubCommands.Footer
             });

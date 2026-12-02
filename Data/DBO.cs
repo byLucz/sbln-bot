@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.WebSocket;
 using MySqlConnector;
 using sblngavnav6.Common;
@@ -509,7 +509,7 @@ namespace sblngavnav6.Data
         }
 
         private static readonly object _exportLock = new();
-        private static readonly string BooksExportPath = Path.Combine(CommonUtils.DataDir, "books.json");
+        private static readonly string BooksExportPath = Path.Combine(Utils.DataDir, "books.json");
 
         public static async Task ExportBooksJson(Dictionary<string, string> userNames)
         {
@@ -565,7 +565,7 @@ namespace sblngavnav6.Data
             string json = JsonSerializer.Serialize(books.Values.ToList(), AppJsonContext.Default.ListBookExportDto);
 
             lock (_exportLock)
-                CommonUtils.WriteAtomic(BooksExportPath, json);
+                Utils.WriteAtomic(BooksExportPath, json);
         }
 
         public static Task<List<string>> LoadStreamsOnline()

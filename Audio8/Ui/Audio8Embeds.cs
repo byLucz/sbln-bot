@@ -1,11 +1,12 @@
-﻿using Discord;
+using Discord;
 using Lavalink4NET.Players;
 using Lavalink4NET.Rest.Entities.Usage;
 using Lavalink4NET.Tracks;
 using sblngavnav6.Common;
 using System.Text;
-using static sblngavnav6.Common.CommonUtils.Text;
-using static sblngavnav6.Common.CommonUtils.Time;
+using static sblngavnav6.Common.Utils.Text;
+using static sblngavnav6.Common.Utils.Time;
+using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
@@ -18,7 +19,7 @@ namespace sblngavnav6.Audio8
             var totalMs = 0d;
             foreach (var track in upcoming)
             {
-                if (track.Duration > TimeSpan.Zero && track.Duration < Audio8Constants.SuspiciousDuration)
+                if (track.Duration > TimeSpan.Zero && track.Duration < Timeouts.SuspiciousDuration)
                     totalMs += track.Duration.TotalMilliseconds;
             }
             var queueDuration = TimeSpan.FromMilliseconds(Math.Min(totalMs, TimeSpan.MaxValue.TotalMilliseconds - 1000));
@@ -45,13 +46,13 @@ namespace sblngavnav6.Audio8
             var pages = new List<Embed>();
             const int maxPageChars = 3850;
             var budget = Math.Max(400, maxPageChars - header.Length);
-            var chunk = new List<string>(Audio8Constants.QueuePageSize);
+            var chunk = new List<string>(Limits.QueuePageSize);
             var chunkChars = 0;
 
             foreach (var line in lines)
             {
                 var addedChars = line.Length + (chunk.Count > 0 ? 1 : 0);
-                if (chunk.Count > 0 && (chunk.Count >= Audio8Constants.QueuePageSize || chunkChars + addedChars > budget))
+                if (chunk.Count > 0 && (chunk.Count >= Limits.QueuePageSize || chunkChars + addedChars > budget))
                 {
                     pages.Add(Audio8Embeds.QueuePage(header + string.Join("\n", chunk)));
                     chunk.Clear();
@@ -71,7 +72,7 @@ namespace sblngavnav6.Audio8
 
         private static string Length(LavalinkTrack track) =>
             track.Duration <= TimeSpan.Zero ? "неизвестна"
-            : track.Duration >= Audio8Constants.SuspiciousDuration ? $"{FormatTime(track.Duration)} (источник врёт)"
+            : track.Duration >= Timeouts.SuspiciousDuration ? $"{FormatTime(track.Duration)} (источник врёт)"
             : FormatTime(track.Duration);
 
         private static string ProgressBar(TimeSpan current, TimeSpan total)
@@ -80,10 +81,10 @@ namespace sblngavnav6.Audio8
                 return "йоу?";
 
             var progress = Math.Clamp(current.TotalSeconds / total.TotalSeconds, 0, 1);
-            var position = Math.Min((int)(progress * Audio8Constants.ProgressBarSize), Audio8Constants.ProgressBarSize - 1);
+            var position = Math.Min((int)(progress * Limits.ProgressBarSize), Limits.ProgressBarSize - 1);
 
             var bar = new StringBuilder("[");
-            for (var i = 0; i < Audio8Constants.ProgressBarSize; i++)
+            for (var i = 0; i < Limits.ProgressBarSize; i++)
                 bar.Append(i == position ? "🔴" : "▬");
             bar.Append(']');
 
@@ -142,10 +143,10 @@ namespace sblngavnav6.Audio8
                     ? $"🔁 **Повторов:** {player.PlayCount}"
                     : $"🔁 **Повторов:** {player.PlayCount} (луп выкл)");
 
-            if (player.BassBoostLevel > Audio8Constants.MinBassBoost)
+            if (player.BassBoostLevel > Limits.MinBassBoost)
                 extra.Add($"🔊 **Басс:** ур. {player.BassBoostLevel}");
 
-            if (player.FilterPreset != Audio8Constants.NoFilterPreset)
+            if (player.FilterPreset != Filters.None)
                 extra.Add($"🎛️ **Фильтр:** {player.FilterPreset}");
 
             if (player.IsPaused || player.State is PlayerState.Paused)
@@ -189,7 +190,7 @@ namespace sblngavnav6.Audio8
         public static Task<Embed> Filter(string preset) =>
             EmbedHandler.Music(
                 "фильтр",
-                preset == Audio8Constants.NoFilterPreset
+                preset == Filters.None
                     ? "⛔ **Фильтры выключены**"
                     : $"🎛️ **Применён:** {preset}",
                 Color.DarkMagenta);
@@ -252,7 +253,7 @@ namespace sblngavnav6.Audio8
         public static Task<Embed> RecentPlaylists(IReadOnlyList<Audio8RecentPlaylist> recent)
         {
             var lines = recent.Select((item, index) =>
-                $"{Audio8Constants.EmojiNumbers[index]} {TrackLink(item.Name, item.Url)}");
+                $"{Emojis.Numbers[index]} {TrackLink(item.Name, item.Url)}");
 
             return EmbedHandler.Music("недавние плейлисты", string.Join("\n", lines), Color.DarkOrange);
         }
@@ -265,7 +266,7 @@ namespace sblngavnav6.Audio8
             };
 
             if (result.Skipped > 0)
-                lines.Add($"✂️ Не влезло: **{result.Skipped}** (лимит {Audio8Constants.MaxPlaylistTracks})");
+                lines.Add($"✂️ Не влезло: **{result.Skipped}** (лимит {Limits.MaxPlaylistTracks})");
 
             return EmbedHandler.Music("плейлист", string.Join("\n", lines), Color.DarkOrange);
         }
@@ -320,7 +321,7 @@ namespace sblngavnav6.Audio8
                     ? $" - {FormatTime(TimeSpan.FromMilliseconds(candidate.DurationMs))}"
                     : "";
                 var author = string.IsNullOrWhiteSpace(candidate.Author) ? "unknown" : candidate.Author;
-                return $"{Audio8Constants.EmojiNumbers[index]} {TrackLabel(author, candidate.Title, candidate.Url)}{duration}";
+                return $"{Emojis.Numbers[index]} {TrackLabel(author, candidate.Title, candidate.Url)}{duration}";
             });
 
             var title = Truncate(sourceTrack?.Title ?? "трек", 80);
@@ -337,7 +338,7 @@ namespace sblngavnav6.Audio8
         public static Task<Embed> Picks(IReadOnlyList<LavalinkTrack> picks, string header)
         {
             var lines = picks.Select((track, index) =>
-                $"{Audio8Constants.EmojiNumbers[index]} " +
+                $"{Emojis.Numbers[index]} " +
                 $"{TrackLink(Truncate(track.Title ?? "track", 80), track.Uri?.ToString())} - " +
                 $"{Truncate(track.Author ?? "unknown", 40)} - {FormatTime(track.Duration)} - " +
                 $"**{SourceLabel(track)}**");

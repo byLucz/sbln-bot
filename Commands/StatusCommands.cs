@@ -213,7 +213,7 @@ public class StatusInteractions : InteractionModuleBase<SocketInteractionContext
         var current = await DataBase.GetLastStatus();
         await Context.Interaction.RespondWithModalAsync("stmodal", new StatusModal
         {
-            Text = string.IsNullOrWhiteSpace(current.Text) ? null : CommonUtils.Text.Truncate(current.Text, StatusPanel.MaxText),
+            Text = string.IsNullOrWhiteSpace(current.Text) ? null : Utils.Text.Truncate(current.Text, StatusPanel.MaxText),
             Link = string.IsNullOrWhiteSpace(current.Link) ? null : current.Link
         });
     }

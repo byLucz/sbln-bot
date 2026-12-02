@@ -273,7 +273,7 @@ public class RemnaInteractions : InteractionModuleBase<IInteractionContext>
             var result = await _remna.AgentCleanAsync(node.Data);
             var embed = result is { Ok: true, Data.Ok: true }
                 ? EmbedHandler.Simple(RemnaWatchService.AgentName,
-                    $"🧹 {node.Data.DisplayName}: освобождено {CommonUtils.Text.Bytes(result.Data.Freed)}, свободно {CommonUtils.Text.Bytes(result.Data.Free)}",
+                    $"🧹 {node.Data.DisplayName}: освобождено {Utils.Text.Bytes(result.Data.Freed)}, свободно {Utils.Text.Bytes(result.Data.Free)}",
                     Color.Green, EmbedHandler.LoisFooter)
                 : await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, result.Error ?? result.Data?.Error ?? "очистка не удалась");
             await progress.ModifyAsync(properties => properties.Embed = embed);

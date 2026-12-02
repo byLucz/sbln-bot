@@ -1,4 +1,4 @@
-﻿using MailKit;
+using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Security;
 using sblngavnav6.Common;
@@ -132,7 +132,7 @@ namespace sblngavnav6.PPM
                 : TimeSpan.Zero;
 
             return wait > TimeSpan.Zero
-                ? $"лимит временных ящиков исчерпан: {count} за сутки из {perDay}, следующий через {CommonUtils.Time.FormatAge(wait)}"
+                ? $"лимит временных ящиков исчерпан: {count} за сутки из {perDay}, следующий через {Utils.Time.FormatAge(wait)}"
                 : $"лимит временных ящиков исчерпан: {count} за сутки из {perDay}";
         }
 

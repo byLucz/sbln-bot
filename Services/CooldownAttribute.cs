@@ -1,7 +1,7 @@
 using Discord.Commands;
 using DiscordTelegramFrontier;
 using System.Collections.Concurrent;
-using static sblngavnav6.Common.CommonUtils.Time;
+using static sblngavnav6.Common.Utils.Time;
 
 namespace sblngavnav6.Services
 {

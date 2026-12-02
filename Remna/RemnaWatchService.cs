@@ -87,7 +87,7 @@ public sealed class RemnaWatchService
 
         var entry = await _store.EndMaintenanceAsync(server, node.Uuid);
         await AlertAsync($"✅ {node.DisplayName}: тех. работы завершены", server,
-            detail: entry is null ? null : $"{entry.Message}\nдлились {CommonUtils.Time.FormatAge(DateTimeOffset.UtcNow - entry.Since)}");
+            detail: entry is null ? null : $"{entry.Message}\nдлились {Utils.Time.FormatAge(DateTimeOffset.UtcNow - entry.Since)}");
         return null;
     }
 
@@ -144,7 +144,7 @@ public sealed class RemnaWatchService
         var apiIncident = await _store.CloseIncidentAsync(server, null, now);
         if (recovered is { Alerted: true } || apiIncident is not null)
             await AlertAsync($"✅ API Remnawave {server.Name} снова отвечает", server,
-                detail: $"простой {CommonUtils.Time.FormatAge(now - (apiIncident?.Start ?? recovered.Since))}");
+                detail: $"простой {Utils.Time.FormatAge(now - (apiIncident?.Start ?? recovered.Since))}");
 
         var seen = new HashSet<string>();
 
@@ -157,7 +157,7 @@ public sealed class RemnaWatchService
             if (node.IsDisabled || node.IsConnected)
             {
                 var incident = await _store.CloseIncidentAsync(server, node.Uuid, now);
-                var downtime = $"простой {CommonUtils.Time.FormatAge(now - (incident?.Start ?? state?.Since ?? now))}";
+                var downtime = $"простой {Utils.Time.FormatAge(now - (incident?.Start ?? state?.Since ?? now))}";
                 if (state is { Alerted: true } || incident is not null)
                 {
                     if (!node.IsDisabled)
@@ -176,7 +176,7 @@ public sealed class RemnaWatchService
             if (++state.Fails == FailThreshold)
             {
                 state.Alerted = true;
-                var message = CommonUtils.Text.FirstMeaningfulLine(node.LastStatusMessage, "без сообщения", 300);
+                var message = Utils.Text.FirstMeaningfulLine(node.LastStatusMessage, "без сообщения", 300);
                 if (await _store.HasOpenIncidentAsync(server, node.Uuid))
                     continue;
 
@@ -210,7 +210,7 @@ public sealed class RemnaWatchService
 
                 if (current is { Ok: true } or { Expiring: true })
                     await AlertAsync($"🔐 {current.Target.Label} снова доступен клиентам", server,
-                        detail: $"{current.Target.Endpoint}\nнастройки хоста изменены, простой {CommonUtils.Time.FormatAge(now - orphan.Start)}");
+                        detail: $"{current.Target.Endpoint}\nнастройки хоста изменены, простой {Utils.Time.FormatAge(now - orphan.Start)}");
             }
         }
         foreach (var gone in _ports.Keys.Where(key => !keys.Contains(key) && batch.CheckedServers.Any(url => key.StartsWith(url + "|", StringComparison.Ordinal))).ToList())
@@ -229,7 +229,7 @@ public sealed class RemnaWatchService
                 var incident = await _store.CloseIncidentAsync(target.Server, incidentId, now);
                 if (state is { Alerted: true } || incident is not null)
                     await AlertAsync($"🔐 {target.Label} снова доступен клиентам", target.Server,
-                        detail: $"{where}\nпростой {CommonUtils.Time.FormatAge(now - (incident?.Start ?? state.Since))}");
+                        detail: $"{where}\nпростой {Utils.Time.FormatAge(now - (incident?.Start ?? state.Since))}");
 
                 if (result is { Expiring: true, NotAfter: { } notAfter, CertDays: { } days }
                     && await _store.MarkCertWarningAsync(key, new DateTimeOffset(notAfter, TimeSpan.Zero), days))
@@ -274,7 +274,7 @@ public sealed class RemnaWatchService
             _remna.Multi ? $"🌐 {TelegramNotifier.Html(server.Name)}" : null,
             address is null ? null : $"<code>{TelegramNotifier.Html(address)}</code>",
             detail is null ? null : TelegramNotifier.Html(detail),
-            since is null ? null : $"{sinceLabel} {CommonUtils.Time.Clock(since.Value)}",
+            since is null ? null : $"{sinceLabel} {Utils.Time.Clock(since.Value)}",
             $"<i>{Name}</i>"
         }.Where(line => line is not null));
 

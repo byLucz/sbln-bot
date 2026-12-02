@@ -2,8 +2,8 @@ using Lavalink4NET.Tracks;
 using MySqlConnector;
 using sblngavnav6.Data;
 using sblngavnav6.Services;
-using System.Collections.Concurrent;
-using static sblngavnav6.Common.CommonUtils.Text;
+using static sblngavnav6.Common.Utils.Text;
+using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
@@ -216,7 +216,7 @@ namespace sblngavnav6.Audio8
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Миграция схемы Audio8 пропущена: {ex.Message}").ConfigureAwait(false);
+                await LoggingService.LogWarningAsync(LogSource, $"Миграция схемы Audio8 пропущена: {ex.Message}").ConfigureAwait(false);
             }
         }
 
@@ -375,10 +375,10 @@ namespace sblngavnav6.Audio8
                 return;
 
             if (track.SourceName is "flowery" or "flowery-tts" or "local"
-                || track.Identifier?.StartsWith("ftts://", StringComparison.OrdinalIgnoreCase) == true)
+                || track.Identifier?.StartsWith(Prefixes.TtsScheme, StringComparison.OrdinalIgnoreCase) == true)
                 return;
 
-            var durationMs = track.Duration <= TimeSpan.Zero || track.Duration >= Audio8Constants.SuspiciousDuration
+            var durationMs = track.Duration <= TimeSpan.Zero || track.Duration >= Timeouts.SuspiciousDuration
                 ? 0L
                 : (long)track.Duration.TotalMilliseconds;
 
@@ -524,7 +524,7 @@ namespace sblngavnav6.Audio8
                     catch (MySqlException ex) when (!ex.IsTransient)
                     {
                         await LoggingService.LogWarningAsync(
-                            Audio8Constants.LogSource,
+                            LogSource,
                             $"Пропускаю битую запись статистики track=\"{batch[i].Title}\": {ex.Message}").ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -561,7 +561,7 @@ namespace sblngavnav6.Audio8
             _flushBackoffUntilUtc = DateTimeOffset.UtcNow.AddSeconds(delaySeconds);
 
             if (Interlocked.Exchange(ref _warned, 1) == 0)
-                _ = LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Не удалось записать статистику прослушиваний ({count}): {ex.Message}");
+                _ = LoggingService.LogWarningAsync(LogSource, $"Не удалось записать статистику прослушиваний ({count}): {ex.Message}");
         }
 
         private static async Task InsertPlayAsync(MySqlConnection conn, MySqlTransaction tx, PlayRecord play, CancellationToken cancellationToken)

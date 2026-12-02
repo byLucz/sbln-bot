@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using DiscordTelegramFrontier;
 using sblngavnav6.Common;
@@ -7,7 +7,7 @@ using sblngavnav6.Data;
 using sblngavnav6.Services;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using static sblngavnav6.Common.CommonUtils.Text;
+using static sblngavnav6.Common.Utils.Text;
 using static sblngavnav6.Data.DataRoots;
 
 namespace sblngavnav6.BooksClub
@@ -358,7 +358,7 @@ namespace sblngavnav6.BooksClub
                     Color = Color.Gold,
                     Fields = chunk.Select(book => new EmbedFieldSpec(
                         $"📖 {book.Title} ({book.Authors})",
-                        $"👤 {book.SuggestedBy}\n⭐ Средняя оценка: {book.AvgScore:F1} // {CommonUtils.GetScoreEmoji(book.AvgScore)} ({book.Votes} голосов)")).ToArray(),
+                        $"👤 {book.SuggestedBy}\n⭐ Средняя оценка: {book.AvgScore:F1} // {Utils.GetScoreEmoji(book.AvgScore)} ({book.Votes} голосов)")).ToArray(),
                     Footer = Footer
                 }))
                 .ToList();
@@ -373,7 +373,7 @@ namespace sblngavnav6.BooksClub
                 await DataBase.ExportBooksJson(BookRating.UserNames(Context.Guild));
                 await ReplyAsync(embed: Simple("✅ `books.json` обновлён", Color.Green));
             }
-            catch (Exception ex) when (CommonUtils.IsIoFailure(ex))
+            catch (Exception ex) when (Utils.IsIoFailure(ex))
             {
                 await FailAsync($"экспорт не удался: {ex.Message}");
             }

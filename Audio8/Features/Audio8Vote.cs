@@ -5,6 +5,7 @@ using Lavalink4NET.Players.Queued;
 using Lavalink4NET.Tracks;
 using sblngavnav6.Data;
 using sblngavnav6.Services;
+using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
@@ -70,7 +71,7 @@ namespace sblngavnav6.Audio8
             {
                 linkedCts?.Dispose();
                 _states.EndVoteSession(player.GuildId, statusMessage.Id);
-                await LoggingService.LogErrorAsync(Audio8Constants.LogSource, "Сборка аудио голосования сорвалась", ex);
+                await LoggingService.LogErrorAsync(LogSource, "Сборка аудио голосования сорвалась", ex);
                 await TryEditStatusAsync(statusMessage, Audio8Embeds.Vote("❌ Ошибка при подготовке аудио", Color.Red)).ConfigureAwait(false);
                 return;
             }
@@ -84,7 +85,7 @@ namespace sblngavnav6.Audio8
                 if (voteTrack is null)
                 {
                     await LoggingService.LogErrorAsync(
-                        Audio8Constants.LogSource,
+                        LogSource,
                         $"Lavalink не видит {audio.Path}. Смонтируй каталог аудио в Lavalink и включи local source, " +
                         "а если путь внутри Lavalink другой - задай Lava:AudioPath (или SBLN_AUDIO_DIR_LAVA).");
 
@@ -98,7 +99,7 @@ namespace sblngavnav6.Audio8
                 snapshot = captured.Playback;
                 _states.SetVoteSnapshot(player.GuildId, statusMessage.Id, captured.Persistent);
 
-                var started = player.WaitForTrackStartAsync(Audio8Constants.TrackStartTimeout, token);
+                var started = player.WaitForTrackStartAsync(Timeouts.TrackStartTimeout, token);
                 await player.PlayAsync(voteTrack, enqueue: false, cancellationToken: token).ConfigureAwait(false);
                 await started.ConfigureAwait(false);
 
@@ -119,7 +120,7 @@ namespace sblngavnav6.Audio8
                     catch (Exception ex)
                     {
                         await LoggingService.LogWarningAsync(
-                            Audio8Constants.LogSource,
+                            LogSource,
                             $"Не удалось восстановить воспроизведение: {ex.Message}");
                     }
                 }
@@ -168,9 +169,9 @@ namespace sblngavnav6.Audio8
                 player.RepeatMode = TrackRepeatMode.None;
                 await player.Queue.ClearAsync(cancellationToken).ConfigureAwait(false);
 
-                if (filterPreset != Audio8Constants.NoFilterPreset)
+                if (filterPreset != Filters.None)
                 {
-                    Audio8Filters.Apply(player.Filters, Audio8Constants.NoFilterPreset);
+                    Audio8Filters.Apply(player.Filters, Filters.None);
                     await player.Filters.CommitAsync(cancellationToken).ConfigureAwait(false);
                 }
 
@@ -245,7 +246,7 @@ namespace sblngavnav6.Audio8
 
                 player.RepeatMode = snapshot.RepeatMode;
 
-                if (snapshot.FilterPreset != Audio8Constants.NoFilterPreset)
+                if (snapshot.FilterPreset != Filters.None)
                 {
                     Audio8Filters.Apply(player.Filters, snapshot.FilterPreset);
                     await player.Filters.CommitAsync().ConfigureAwait(false);
@@ -264,7 +265,7 @@ namespace sblngavnav6.Audio8
                     : default;
 
                 var started = snapshot.WasPaused
-                    ? player.WaitForTrackStartAsync(Audio8Constants.TrackStartTimeout)
+                    ? player.WaitForTrackStartAsync(Timeouts.TrackStartTimeout)
                     : Task.CompletedTask;
 
                 await player.PlayAsync(snapshot.Track, enqueue: false, properties).ConfigureAwait(false);
@@ -291,7 +292,7 @@ namespace sblngavnav6.Audio8
                 if (track is not null)
                     return track;
 
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Lavalink не отдал трек по {candidate}");
+                await LoggingService.LogWarningAsync(LogSource, $"Lavalink не отдал трек по {candidate}");
             }
 
             return null;

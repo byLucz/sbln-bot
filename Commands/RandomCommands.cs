@@ -1,9 +1,9 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using DiscordTelegramFrontier;
 using sblngavnav6.Common;
 using sblngavnav6.Data;
-using static sblngavnav6.Common.CommonUtils.Chat;
+using static sblngavnav6.Common.Utils.Chat;
 using static sblngavnav6.Data.DataRoots;
 
 namespace sblngavnav6.Commands;
@@ -26,7 +26,7 @@ public class RandomCommands : ModuleBase<SocketCommandContext>
         if (min > max)
             (min, max) = (max, min);
 
-        await ReplyAsync($"Твое число - {CommonUtils.RandomNumber(min, max)}");
+        await ReplyAsync($"Твое число - {Utils.RandomNumber(min, max)}");
     }
 
     [FrontierAsImage]
@@ -83,7 +83,7 @@ public class RandomCommands : ModuleBase<SocketCommandContext>
             return;
         }
 
-        var percentage = CommonUtils.RandomNumber(0, 100);
+        var percentage = Utils.RandomNumber(0, 100);
         var pronoun = target.Id == Context.Sender()?.Id ? "Ты" : target.Id == Context.Client.CurrentUser.Id ? "Я" : "Он";
         var verdict = percentage < 33 ? "леймик" : percentage < 66 ? "лейм" : "лейминатор";
 

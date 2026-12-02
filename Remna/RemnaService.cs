@@ -99,10 +99,10 @@ public sealed class RemnaService
             return RemnaResult<T>.Fail("не задан Remna:AgentToken");
 
         var baseUri = new UriBuilder("http", node.Address, Global.Vars.Cfg.remnaAgentPort).Uri;
-        var response = await CommonUtils.Web.SendAsync(
+        var response = await Utils.Web.SendAsync(
             _httpClientFactory, "RemnaAgent", baseUri.ToString(),
             HttpMethod.Get, route, timeout,
-            request => CommonUtils.Web.SignAgent(request, baseUri, route, Global.Vars.Cfg.remnaAgentToken),
+            request => Utils.Web.SignAgent(request, baseUri, route, Global.Vars.Cfg.remnaAgentToken),
             cancellationToken);
 
         if (!response.Ok)
@@ -146,7 +146,7 @@ public sealed class RemnaService
         if (string.IsNullOrWhiteSpace(server.Token))
             return RemnaResult<T>.Fail($"Токен Remnawave для {server.Name} не задан");
 
-        var response = await CommonUtils.Web.SendAsync(
+        var response = await Utils.Web.SendAsync(
             _httpClientFactory, "Remnawave", server.Url, method, route, Timeout,
             request =>
             {
@@ -162,7 +162,7 @@ public sealed class RemnaService
         if (!response.Ok)
             return RemnaResult<T>.Fail(response.Status is null
                 ? response.Error
-                : $"{response.Error}: {CommonUtils.Text.Truncate(response.Body, 300)}");
+                : $"{response.Error}: {Utils.Text.Truncate(response.Body, 300)}");
 
         if (string.IsNullOrWhiteSpace(response.Body))
             return new RemnaResult<T>(default, null);

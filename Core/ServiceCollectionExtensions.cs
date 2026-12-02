@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Interactions;
 using Discord.WebSocket;
 using DiscordTelegramFrontier;
@@ -88,8 +88,8 @@ namespace sblngavnav6.Core
                 })
                 .AddAudio8()
                 .AddHttpClient()
-                .AddHttpClient(CommonUtils.Web.PublicClient)
-                    .ConfigurePrimaryHttpMessageHandler(CommonUtils.Web.PublicHandler)
+                .AddHttpClient(Utils.Web.PublicClient)
+                    .ConfigurePrimaryHttpMessageHandler(Utils.Web.PublicHandler)
                     .Services;
         }
 

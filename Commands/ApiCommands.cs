@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using DiscordTelegramFrontier;
 using sblngavnav6.Common;
@@ -9,7 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using static sblngavnav6.Common.CommonUtils.Chat;
+using static sblngavnav6.Common.Utils.Chat;
 using static sblngavnav6.Data.DataRoots;
 
 namespace sblngavnav6.Commands;
@@ -300,7 +300,7 @@ public class ApiCommands : ModuleBase<SocketCommandContext>
             var line = $"**{map}**";
 
             if (current["end"] is JsonValue endValue && endValue.TryGetValue<long>(out var end) && end > now)
-                line += $", ещё {CommonUtils.Time.FormatAge(TimeSpan.FromSeconds(end - now))}";
+                line += $", ещё {Utils.Time.FormatAge(TimeSpan.FromSeconds(end - now))}";
 
             if (next?["map"] is JsonValue nextValue && nextValue.TryGetValue<string>(out var nextMap))
                 line += $"\nдальше: {(next["eventName"] is JsonValue nextEvent && nextEvent.TryGetValue<string>(out var nextName) ? $"{nextName}: {nextMap}" : nextMap)}";

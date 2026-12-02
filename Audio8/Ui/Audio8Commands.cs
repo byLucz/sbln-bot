@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using Discord.Net;
 using Lavalink4NET.Players;
@@ -9,8 +9,9 @@ using sblngavnav6.Data;
 using sblngavnav6.Services;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
-using static sblngavnav6.Common.CommonUtils.Text;
-using static sblngavnav6.Common.CommonUtils.Time;
+using static sblngavnav6.Common.Utils.Text;
+using static sblngavnav6.Common.Utils.Time;
+using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
@@ -191,10 +192,10 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            var plan = Audio8Query.Normalize(searchQuery, Audio8Query.YouTubePrefix);
+            var plan = Audio8Query.Normalize(searchQuery, Prefixes.YouTube);
             var (sourceName, isUrl) = Audio8Query.Detect(plan.Identifier);
 
-            if (plan.Identifier.StartsWith("ftts://", StringComparison.OrdinalIgnoreCase)
+            if (plan.Identifier.StartsWith(Prefixes.TtsScheme, StringComparison.OrdinalIgnoreCase)
                 || !Audio8Query.IsAllowedUrl(plan.Identifier)
                 || (isUrl && sourceName is not ("YouTube" or "SoundCloud")))
             {
@@ -282,13 +283,13 @@ namespace sblngavnav6.Audio8
             }
 
             var clean = text.Trim();
-            if (clean.Length > Audio8Constants.MaxTtsLength)
+            if (clean.Length > Limits.MaxTtsLength)
             {
-                await ReplyAsync($"слишком длинный текст для озвучки (максимум {Audio8Constants.MaxTtsLength} символов)");
+                await ReplyAsync($"слишком длинный текст для озвучки (максимум {Limits.MaxTtsLength} символов)");
                 return;
             }
 
-            await PlayAsync($"ftts://{clean}");
+            await PlayAsync($"{Prefixes.TtsScheme}{clean}");
         }
 
         [Command("выйди")]
@@ -508,16 +509,16 @@ namespace sblngavnav6.Audio8
             {
                 await ReplyAsync(embed: await Audio8Embeds.Accent("громкость",
                     $"**Сейчас - {(int)Math.Round(player.Volume * 100)} 📶**\n" +
-                    $"сменить: `x гр {Audio8Constants.MinVolume}-{Audio8Constants.MaxVolume}`"));
+                    $"сменить: `x гр {Limits.MinVolume}-{Limits.MaxVolume}`"));
                 return;
             }
 
             var volume = level.Value;
 
-            if (volume < Audio8Constants.MinVolume || volume > Audio8Constants.MaxVolume)
+            if (volume < Limits.MinVolume || volume > Limits.MaxVolume)
             {
                 await ReplyAsync(embed: await Audio8Embeds.Error("громкость",
-                    $"только значения {Audio8Constants.MinVolume}-{Audio8Constants.MaxVolume}"));
+                    $"только значения {Limits.MinVolume}-{Limits.MaxVolume}"));
                 return;
             }
 
@@ -536,21 +537,21 @@ namespace sblngavnav6.Audio8
             if (!level.HasValue)
             {
                 await ReplyAsync(embed: await Audio8Embeds.Accent("басс",
-                    $"🔊 Ступень **{player.BassBoostLevel}** из {Audio8Constants.MaxBassBoost} - **{Audio8Service.BassBoostName(player.BassBoostLevel)}**\n" +
-                    $"сменить: `x бс 1..{Audio8Constants.MaxBassBoost}`, где **1** - выключено"));
+                    $"🔊 Ступень **{player.BassBoostLevel}** из {Limits.MaxBassBoost} - **{Audio8Service.BassBoostName(player.BassBoostLevel)}**\n" +
+                    $"сменить: `x бс 1..{Limits.MaxBassBoost}`, где **1** - выключено"));
                 return;
             }
 
-            if (level.Value < Audio8Constants.MinBassBoost || level.Value > Audio8Constants.MaxBassBoost)
+            if (level.Value < Limits.MinBassBoost || level.Value > Limits.MaxBassBoost)
             {
                 await ReplyAsync(embed: await Audio8Embeds.Error("басс",
-                    $"только ступени {Audio8Constants.MinBassBoost}-{Audio8Constants.MaxBassBoost}, где **1** - выключено"));
+                    $"только ступени {Limits.MinBassBoost}-{Limits.MaxBassBoost}, где **1** - выключено"));
                 return;
             }
 
             await _service.SetBassBoostAsync(player, level.Value);
 
-            var description = level.Value == Audio8Constants.MinBassBoost
+            var description = level.Value == Limits.MinBassBoost
                 ? "⛔ **Басс-буст выключен**"
                 : $"🔊 **Басс-буст: ур. {level.Value}** ({Audio8Service.BassBoostName(level.Value)})";
 
@@ -711,19 +712,19 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            if (items.Count > Audio8Constants.MaxVoteItems)
+            if (items.Count > Limits.MaxVoteItems)
             {
-                await ReplyAsync($"слишком много вариантов ({items.Count}), беру первые {Audio8Constants.MaxVoteItems}");
-                items = items.Take(Audio8Constants.MaxVoteItems).ToList();
+                await ReplyAsync($"слишком много вариантов ({items.Count}), беру первые {Limits.MaxVoteItems}");
+                items = items.Take(Limits.MaxVoteItems).ToList();
             }
 
             for (var i = 0; i < items.Count; i++)
-                items[i] = Truncate(items[i], Audio8Constants.MaxVoteItemLength);
+                items[i] = Truncate(items[i], Limits.MaxVoteItemLength);
 
             var totalChars = items.Sum(item => item.Length);
-            if (totalChars > Audio8Constants.MaxVoteTotalLength)
+            if (totalChars > Limits.MaxVoteTotalLength)
             {
-                await ReplyAsync($"слишком длинный список вариантов (максимум {Audio8Constants.MaxVoteTotalLength} символов)");
+                await ReplyAsync($"слишком длинный список вариантов (максимум {Limits.MaxVoteTotalLength} символов)");
                 return;
             }
 
@@ -774,7 +775,7 @@ namespace sblngavnav6.Audio8
             }
             catch (Exception ex)
             {
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Не прочитал лайки Spotify u={Context.User.Id}: {ex.Message}");
+                await LoggingService.LogWarningAsync(LogSource, $"Не прочитал лайки Spotify u={Context.User.Id}: {ex.Message}");
                 await ReplyAsync(embed: await Audio8Embeds.Error("лайки", "не удалось прочитать плейлист из БД"));
                 return;
             }
@@ -838,7 +839,7 @@ namespace sblngavnav6.Audio8
             }
             catch (Exception ex)
             {
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Не удалось получить музстат g={Context.Guild.Id}: {ex.Message}");
+                await LoggingService.LogWarningAsync(LogSource, $"Не удалось получить музстат g={Context.Guild.Id}: {ex.Message}");
                 await ReplyAsync(embed: await Audio8Embeds.Error("статистика", "не удалось прочитать статистику из БД"));
             }
         }
@@ -906,7 +907,7 @@ namespace sblngavnav6.Audio8
             catch (TimeoutException ex)
             {
                 await LoggingService.LogWarningAsync(
-                    Audio8Constants.LogSource,
+                    LogSource,
                     $"Плеер не создался за отведённое время g={Context.Guild.Id}: {ex.Message}");
 
                 await ReplyAsync(embed: await Audio8Embeds.Error("играй", "не смог зайти в войс, попробуй ещё раз"));
@@ -914,7 +915,7 @@ namespace sblngavnav6.Audio8
             }
             catch (Exception ex)
             {
-                await LoggingService.LogErrorAsync(Audio8Constants.LogSource, $"Вход в войс сорвался g={Context.Guild.Id}", ex);
+                await LoggingService.LogErrorAsync(LogSource, $"Вход в войс сорвался g={Context.Guild.Id}", ex);
                 await ReplyAsync(embed: await Audio8Embeds.Error("играй", "не смог зайти в войс, детали в логах"));
                 return null;
             }

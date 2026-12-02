@@ -1,8 +1,9 @@
-﻿using Discord;
+using Discord;
 using Lavalink4NET.Filters;
 using Lavalink4NET.Players;
 using Lavalink4NET.Players.Queued;
 using Lavalink4NET.Tracks;
+using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
@@ -43,9 +44,9 @@ namespace sblngavnav6.Audio8
 
         public bool SilentMode { get; set; }
 
-        public int BassBoostLevel { get; set; } = Audio8Constants.MinBassBoost;
+        public int BassBoostLevel { get; set; } = Limits.MinBassBoost;
 
-        public string FilterPreset { get; set; } = Audio8Constants.NoFilterPreset;
+        public string FilterPreset { get; set; } = Audio8Constants.Filters.None;
 
         public IUserMessage NowPlayingMessage { get; set; }
 
@@ -149,7 +150,7 @@ namespace sblngavnav6.Audio8
                 var now = DateTimeOffset.UtcNow;
                 var sameTrack = _announcedKey == key;
 
-                if (sameTrack && now - _announcedAt < Audio8Constants.NowPlayingDedupeWindow)
+                if (sameTrack && now - _announcedAt < Timeouts.NowPlayingDedupeWindow)
                     return Audio8Announcement.None;
 
                 _announcedAt = now;
@@ -196,40 +197,34 @@ namespace sblngavnav6.Audio8
 
     internal static class Audio8Filters
     {
-        public const string Nightcore = "найткор";
-        public const string Slowed = "слоу";
-        public const string Rotation = "8д";
-        public const string Karaoke = "караоке";
-        public const string Vibrato = "вибрато";
-
         public static readonly string[] Presets =
         [
-            Audio8Constants.NoFilterPreset,
-            Nightcore,
-            Slowed,
-            Rotation,
-            Karaoke,
-            Vibrato
+            Filters.None,
+            Filters.Nightcore,
+            Filters.Slowed,
+            Filters.Rotation,
+            Filters.Karaoke,
+            Filters.Vibrato
         ];
 
         public static string Resolve(string preset) => preset?.Trim().ToLowerInvariant() switch
         {
-            "выкл" or "сброс" or "off" or "none" or "-" => Audio8Constants.NoFilterPreset,
-            "найткор" or "nightcore" or "нк" => Nightcore,
-            "слоу" or "slowed" or "слоуд" or "медляк" => Slowed,
-            "8д" or "8d" or "вращение" => Rotation,
-            "караоке" or "karaoke" => Karaoke,
-            "вибрато" or "vibrato" => Vibrato,
+            "выкл" or "сброс" or "off" or "none" or "-" => Filters.None,
+            "найткор" or "nightcore" or "нк" => Filters.Nightcore,
+            "слоу" or "slowed" or "слоуд" or "медляк" => Filters.Slowed,
+            "8д" or "8d" or "вращение" => Filters.Rotation,
+            "караоке" or "karaoke" => Filters.Karaoke,
+            "вибрато" or "vibrato" => Filters.Vibrato,
             _ => null
         };
 
         public static string Describe(string preset) => preset switch
         {
-            Nightcore => "быстрее и выше",
-            Slowed => "медленнее и ниже",
-            Rotation => "звук вращается вокруг головы",
-            Karaoke => "вокал приглушён",
-            Vibrato => "плавающая высота",
+            Filters.Nightcore => "быстрее и выше",
+            Filters.Slowed => "медленнее и ниже",
+            Filters.Rotation => "звук вращается вокруг головы",
+            Filters.Karaoke => "вокал приглушён",
+            Filters.Vibrato => "плавающая высота",
             _ => "без эффектов"
         };
 
@@ -242,23 +237,23 @@ namespace sblngavnav6.Audio8
 
             switch (preset)
             {
-                case Nightcore:
+                case Filters.Nightcore:
                     filters.Timescale = new TimescaleFilterOptions(Speed: 1.15f, Pitch: 1.15f, Rate: 1.0f);
                     break;
 
-                case Slowed:
+                case Filters.Slowed:
                     filters.Timescale = new TimescaleFilterOptions(Speed: 0.85f, Pitch: 0.9f, Rate: 1.0f);
                     break;
 
-                case Rotation:
+                case Filters.Rotation:
                     filters.Rotation = new RotationFilterOptions(Frequency: 0.2f);
                     break;
 
-                case Karaoke:
+                case Filters.Karaoke:
                     filters.Karaoke = new KaraokeFilterOptions(Level: 1.0f, MonoLevel: 1.0f, FilterBand: 220f, FilterWidth: 100f);
                     break;
 
-                case Vibrato:
+                case Filters.Vibrato:
                     filters.Vibrato = new VibratoFilterOptions(Frequency: 4f, Depth: 0.6f);
                     break;
             }

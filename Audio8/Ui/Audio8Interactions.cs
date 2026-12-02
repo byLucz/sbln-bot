@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Interactions;
 using Discord.Net;
 using Discord.WebSocket;
@@ -11,7 +11,8 @@ using Lavalink4NET.Rest.Entities.Usage;
 using Lavalink4NET.Tracks;
 using sblngavnav6.Services;
 using System.Collections.Concurrent;
-using static sblngavnav6.Common.CommonUtils.Text;
+using static sblngavnav6.Common.Utils.Text;
+using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
@@ -96,7 +97,7 @@ namespace sblngavnav6.Audio8
             public void RemoveStale(DateTimeOffset now)
             {
                 foreach (var pair in _map.ToArray())
-                    if (now - createdAt(pair.Value) > Audio8Constants.MessageStateLifetime)
+                    if (now - createdAt(pair.Value) > Timeouts.MessageStateLifetime)
                         _map.TryRemove(pair);
             }
         }
@@ -219,17 +220,6 @@ namespace sblngavnav6.Audio8
 
     internal static class Audio8Controls
     {
-        public const string NowPlayingId = "a8np";
-        public const string HoistId = "a8hoist";
-        public const string PickId = "a8pick";
-        public const string VoteSkipId = "a8vskip";
-        public const string SkipToTrackId = "a8skipnow";
-        public const string QueuePickId = "a8qpick";
-        public const string QueuePickModalId = "a8qpickmodal";
-        public const string RecentPlaylistId = "a8recent";
-        public const string LikesPlayId = "a8likesplay";
-        public const string SpotifyLikePickId = "a8slike";
-
         public static Action<ComponentBuilder, int> NowPlaying(
             bool repeatEnabled,
             bool expanded = false,
@@ -239,83 +229,83 @@ namespace sblngavnav6.Audio8
             bool showLabels = true) => (builder, _) =>
         {
             builder.WithButton(
-                showLabels ? Audio8Constants.LabelSkip : null,
-                $"{NowPlayingId}:skip",
+                showLabels ? Labels.Skip : null,
+                $"{Controls.NowPlaying}:skip",
                 ButtonStyle.Secondary,
-                new Emoji(Audio8Constants.EmojiSkip));
+                new Emoji(Emojis.Skip));
             builder.WithButton(
-                showLabels ? Audio8Constants.LabelLoop : null,
-                $"{NowPlayingId}:loop",
+                showLabels ? Labels.Loop : null,
+                $"{Controls.NowPlaying}:loop",
                 repeatEnabled ? ButtonStyle.Success : ButtonStyle.Secondary,
-                new Emoji(Audio8Constants.EmojiLoop));
+                new Emoji(Emojis.Loop));
             builder.WithButton(
                 null,
-                $"{NowPlayingId}:menu",
+                $"{Controls.NowPlaying}:menu",
                 expanded ? ButtonStyle.Primary : ButtonStyle.Secondary,
-                new Emoji(Audio8Constants.EmojiMenu));
+                new Emoji(Emojis.Menu));
 
             if (!expanded)
                 return;
 
             builder.WithButton(
-                showLabels ? Audio8Constants.LabelPrevious : null,
-                $"{NowPlayingId}:previous",
+                showLabels ? Labels.Previous : null,
+                $"{Controls.NowPlaying}:previous",
                 ButtonStyle.Secondary,
-                new Emoji(Audio8Constants.EmojiPrevious),
+                new Emoji(Emojis.Previous),
                 row: 1);
             builder.WithButton(
-                showLabels ? (paused ? Audio8Constants.LabelResume : Audio8Constants.LabelPause) : null,
-                $"{NowPlayingId}:pause",
+                showLabels ? (paused ? Labels.Resume : Labels.Pause) : null,
+                $"{Controls.NowPlaying}:pause",
                 paused ? ButtonStyle.Success : ButtonStyle.Secondary,
-                new Emoji(paused ? Audio8Constants.EmojiResume : Audio8Constants.EmojiPause),
+                new Emoji(paused ? Emojis.Resume : Emojis.Pause),
                 row: 1);
             builder.WithButton(
-                showLabels ? Audio8Constants.LabelQueue : null,
-                $"{NowPlayingId}:queue",
+                showLabels ? Labels.Queue : null,
+                $"{Controls.NowPlaying}:queue",
                 ButtonStyle.Secondary,
-                new Emoji(Audio8Constants.EmojiQueue),
+                new Emoji(Emojis.Queue),
                 row: 1);
 
             if (showLike)
             {
                 var label = showLabels
-                    ? (likeCount > 0 ? $"{Audio8Constants.LabelLike} ({likeCount})" : Audio8Constants.LabelLike)
+                    ? (likeCount > 0 ? $"{Labels.Like} ({likeCount})" : Labels.Like)
                     : (likeCount > 0 ? likeCount.ToString() : null);
 
                 builder.WithButton(
                     label,
-                    $"{NowPlayingId}:like",
+                    $"{Controls.NowPlaying}:like",
                     ButtonStyle.Secondary,
-                    new Emoji(Audio8Constants.EmojiLike),
+                    new Emoji(Emojis.Like),
                     row: 1);
             }
         };
 
-        public static Action<ComponentBuilder, int> SpotifyLikePicks(int count) => Numbered(SpotifyLikePickId, count);
+        public static Action<ComponentBuilder, int> SpotifyLikePicks(int count) => Numbered(Controls.SpotifyLikePick, count);
 
         public static Action<ComponentBuilder, int> LikesCard(ulong ownerId) => (builder, _) =>
-            builder.WithButton(Audio8Constants.LabelPlayNow, $"{LikesPlayId}:{ownerId}", ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiResume));
+            builder.WithButton(Labels.PlayNow, $"{Controls.LikesPlay}:{ownerId}", ButtonStyle.Secondary, new Emoji(Emojis.Resume));
 
         public static Action<ComponentBuilder, int> Hoist() => (builder, _) =>
-            builder.WithButton(Audio8Constants.LabelHoist, HoistId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiHoist));
+            builder.WithButton(Labels.Hoist, Controls.Hoist, ButtonStyle.Secondary, new Emoji(Emojis.Hoist));
 
-        public static Action<ComponentBuilder, int> Picks(int count) => Numbered(PickId, count);
+        public static Action<ComponentBuilder, int> Picks(int count) => Numbered(Controls.Pick, count);
 
         public static Action<ComponentBuilder, int> VoteSkip() => (builder, _) =>
-            builder.WithButton(Audio8Constants.LabelVoteSkip, VoteSkipId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiSkip));
+            builder.WithButton(Labels.VoteSkip, Controls.VoteSkip, ButtonStyle.Secondary, new Emoji(Emojis.Skip));
 
         public static Action<ComponentBuilder, int> SkipToTrack() => (builder, _) =>
-            builder.WithButton(Audio8Constants.LabelPlayNow, SkipToTrackId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiSkip));
+            builder.WithButton(Labels.PlayNow, Controls.SkipToTrack, ButtonStyle.Secondary, new Emoji(Emojis.Skip));
 
-        public static Action<ComponentBuilder, int> RecentPlaylists(int count) => Numbered(RecentPlaylistId, count);
+        public static Action<ComponentBuilder, int> RecentPlaylists(int count) => Numbered(Controls.RecentPlaylist, count);
 
         public static Action<ComponentBuilder, int> QueuePick() => (builder, _) =>
-            builder.WithButton(Audio8Constants.LabelQueuePick, QueuePickId, ButtonStyle.Secondary, new Emoji("🎯"), row: 1);
+            builder.WithButton(Labels.QueuePick, Controls.QueuePick, ButtonStyle.Secondary, new Emoji("🎯"), row: 1);
 
         private static Action<ComponentBuilder, int> Numbered(string prefix, int count) => (builder, _) =>
         {
             for (var index = 0; index < count; index++)
-                builder.WithButton(null, $"{prefix}:{index}", ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiNumbers[index]));
+                builder.WithButton(null, $"{prefix}:{index}", ButtonStyle.Secondary, new Emoji(Emojis.Numbers[index]));
         };
     }
 
@@ -443,7 +433,7 @@ namespace sblngavnav6.Audio8
             catch (Exception ex)
             {
                 await LoggingService.LogWarningAsync(
-                    Audio8Constants.LogSource,
+                    LogSource,
                     $"Не удалось показать NowPlaying g={player.GuildId}: {ex.Message}");
             }
         }
@@ -515,7 +505,7 @@ namespace sblngavnav6.Audio8
             catch (Exception ex)
             {
                 await LoggingService.LogWarningAsync(
-                    Audio8Constants.LogSource,
+                    LogSource,
                     $"Не смог предложить замену g={player.GuildId}: {ex.Message}");
             }
         }
@@ -584,7 +574,7 @@ namespace sblngavnav6.Audio8
 
                 succeeded = true;
 
-                await LoggingService.LogInformationAsync(Audio8Constants.LogSource,
+                await LoggingService.LogInformationAsync(LogSource,
                     $"Резерв подхватил трек g={player.GuildId} track={track.Title}").ConfigureAwait(false);
 
                 if (notice is not null)
@@ -597,7 +587,7 @@ namespace sblngavnav6.Audio8
             }
             catch (Exception ex)
             {
-                await LoggingService.LogWarningAsync(Audio8Constants.LogSource,
+                await LoggingService.LogWarningAsync(LogSource,
                     $"Резерв не сработал g={player.GuildId}: {ex.Message}").ConfigureAwait(false);
                 return false;
             }
@@ -648,7 +638,7 @@ namespace sblngavnav6.Audio8
             catch (Exception ex)
             {
                 await LoggingService.LogWarningAsync(
-                    Audio8Constants.LogSource,
+                    LogSource,
                     $"Не удалось снять зависший трек g={player.GuildId}: {ex.Message}");
             }
 
@@ -669,7 +659,7 @@ namespace sblngavnav6.Audio8
             string logReason)
         {
             await LoggingService.LogWarningAsync(
-                Audio8Constants.LogSource,
+                LogSource,
                 $"{logReason} g={source?.GuildId} track={track?.Title}");
 
             if (source is not Audio8Player player || player.SilentMode)
@@ -739,7 +729,7 @@ namespace sblngavnav6.Audio8
             return true;
         }
 
-        [ComponentInteraction($"{Audio8Controls.NowPlayingId}:*")]
+        [ComponentInteraction($"{Controls.NowPlaying}:*")]
         public async Task NowPlayingAsync(string action)
         {
             if (Context.Interaction is not SocketMessageComponent component)
@@ -872,7 +862,7 @@ namespace sblngavnav6.Audio8
             await TryFollowupAsync(component, embed: await Audio8Embeds.Accent("лайки", description), components: linkButton, ephemeral: true);
         }
 
-        [ComponentInteraction($"{Audio8Controls.SpotifyLikePickId}:*")]
+        [ComponentInteraction($"{Controls.SpotifyLikePick}:*")]
         public async Task SpotifyLikePickAsync(string indexRaw)
         {
             if (Context.Interaction is not SocketMessageComponent component || await VoteBlocksAsync())
@@ -931,7 +921,7 @@ namespace sblngavnav6.Audio8
                   (outcome.IsNewPlaylist ? "\nОткрой ссылку и добавь плейлист к себе, все новые лайки будут появляться там автоматически" : "")
                 : $"💔 Убрал {trackLabel} из [твоего плейлиста]({outcome.PlaylistUrl})";
 
-            var linkButton = new ComponentBuilder().WithButton(Audio8Constants.LabelOpenSpotify, style: ButtonStyle.Link, url: outcome.PlaylistUrl).Build();
+            var linkButton = new ComponentBuilder().WithButton(Labels.OpenSpotify, style: ButtonStyle.Link, url: outcome.PlaylistUrl).Build();
             return (description, linkButton);
         }
 
@@ -994,7 +984,7 @@ namespace sblngavnav6.Audio8
             }).ConfigureAwait(false);
         }
 
-        [ComponentInteraction($"{Audio8Controls.LikesPlayId}:*")]
+        [ComponentInteraction($"{Controls.LikesPlay}:*")]
         public async Task PlayLikesAsync(string ownerIdRaw)
         {
             if (!ulong.TryParse(ownerIdRaw, out var ownerId))
@@ -1018,7 +1008,7 @@ namespace sblngavnav6.Audio8
                 rememberRecent: false);
         }
 
-        [ComponentInteraction(Audio8Controls.HoistId)]
+        [ComponentInteraction(Controls.Hoist)]
         public async Task HoistAsync()
         {
             if (Context.Interaction is not SocketMessageComponent component || await VoteBlocksAsync())
@@ -1072,7 +1062,7 @@ namespace sblngavnav6.Audio8
                 DateTimeOffset.UtcNow));
         }
 
-        [ComponentInteraction($"{Audio8Controls.PickId}:*")]
+        [ComponentInteraction($"{Controls.Pick}:*")]
         public async Task PickAsync(string indexRaw)
         {
             if (Context.Interaction is not SocketMessageComponent component || await VoteBlocksAsync())
@@ -1140,7 +1130,7 @@ namespace sblngavnav6.Audio8
             }
         }
 
-        [ComponentInteraction(Audio8Controls.VoteSkipId)]
+        [ComponentInteraction(Controls.VoteSkip)]
         public async Task VoteSkipAsync()
         {
             if (Context.Interaction is not SocketMessageComponent component)
@@ -1166,14 +1156,14 @@ namespace sblngavnav6.Audio8
                 try { await player.SeekAsync(state.AnnounceDuration); }
                 catch (Exception ex) when (ex is HttpException or TimeoutException or InvalidOperationException)
                 {
-                    await LoggingService.LogWarningAsync(Audio8Constants.LogSource, $"Пропуск озвучки не удался: {ex.Message}");
+                    await LoggingService.LogWarningAsync(LogSource, $"Пропуск озвучки не удался: {ex.Message}");
                 }
             }
 
             state.Skip.TrySetResult(true);
         }
 
-        [ComponentInteraction(Audio8Controls.SkipToTrackId)]
+        [ComponentInteraction(Controls.SkipToTrack)]
         public async Task SkipToTrackAsync()
         {
             if (Context.Interaction is not SocketMessageComponent component || await VoteBlocksAsync())
@@ -1221,7 +1211,7 @@ namespace sblngavnav6.Audio8
             }
         }
 
-        [ComponentInteraction($"{Audio8Controls.RecentPlaylistId}:*")]
+        [ComponentInteraction($"{Controls.RecentPlaylist}:*")]
         public async Task RecentPlaylistAsync(string indexRaw)
         {
             if (Context.Interaction is not SocketMessageComponent component)
@@ -1331,7 +1321,7 @@ namespace sblngavnav6.Audio8
             }
             catch (Exception ex)
             {
-                await LoggingService.LogErrorAsync(Audio8Constants.LogSource, $"{logLabel} не запустился g={Context.Guild.Id}", ex);
+                await LoggingService.LogErrorAsync(LogSource, $"{logLabel} не запустился g={Context.Guild.Id}", ex);
                 await TryFollowupAsync(component, embed: await Audio8Embeds.Error(scopeTitle, "не смог поставить плейлист, детали в логах"), ephemeral: true);
             }
             finally
@@ -1353,7 +1343,7 @@ namespace sblngavnav6.Audio8
             catch (Exception ex) when (ex is HttpException or TimeoutException) { }
         }
 
-        [ComponentInteraction(Audio8Controls.QueuePickId)]
+        [ComponentInteraction(Controls.QueuePick)]
         public async Task QueuePickAsync()
         {
             if (await VoteBlocksAsync())
@@ -1378,10 +1368,10 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            await Context.Interaction.RespondWithModalAsync<Audio8QueuePickModal>(Audio8Controls.QueuePickModalId);
+            await Context.Interaction.RespondWithModalAsync<Audio8QueuePickModal>(Controls.QueuePickModal);
         }
 
-        [ModalInteraction(Audio8Controls.QueuePickModalId)]
+        [ModalInteraction(Controls.QueuePickModal)]
         public async Task QueuePickSubmitAsync(Audio8QueuePickModal modal)
         {
             if (await VoteBlocksAsync())
@@ -1556,7 +1546,7 @@ namespace sblngavnav6.Audio8
 
         private Task OnWebSocketClosedAsync(object sender, WebSocketClosedEventArgs args) =>
             LoggingService.LogWarningAsync(
-                Audio8Constants.LogSource,
+                LogSource,
                 $"WS закрыт: code={(int)args.CloseCode} reason={args.Reason} byRemote={args.ByRemote} guild={args.Player?.GuildId}");
 
         public void Dispose()

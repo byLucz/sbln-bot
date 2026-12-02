@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using Discord.Net;
 using DiscordTelegramFrontier;
@@ -8,7 +8,7 @@ using sblngavnav6.Images;
 using sblngavnav6.Services;
 using System.Text;
 using System.Text.RegularExpressions;
-using static sblngavnav6.Common.CommonUtils.Text;
+using static sblngavnav6.Common.Utils.Text;
 
 namespace sblngavnav6.GVR
 {
@@ -133,16 +133,16 @@ namespace sblngavnav6.GVR
 
         public async Task TrySendGeneratedMessageAsync(SocketCommandContext context)
         {
-            if (!Global.Vars.Cfg.gvrEnabled || CommonUtils.RandomNumber(1, 100) > _config.Chance)
+            if (!Global.Vars.Cfg.gvrEnabled || Utils.RandomNumber(1, 100) > _config.Chance)
                 return;
 
             var words = _config.Rand
-                ? CommonUtils.RandomNumber(3, 20)
+                ? Utils.RandomNumber(3, 20)
                 : _config.Count;
 
             using (context.Channel.EnterTypingState())
             {
-                if (CommonUtils.RandomNumber(1, 100) <= DemotivatorChance
+                if (Utils.RandomNumber(1, 100) <= DemotivatorChance
                     && context.Channel is not FrontierProxyChannel
                     && await SendDemotivatorAsync(context, (int)_config.Step))
                     return;
@@ -162,7 +162,7 @@ namespace sblngavnav6.GVR
             if (model is null)
                 return false;
 
-            using var http = _httpClientFactory.CreateClient(CommonUtils.Web.PublicClient);
+            using var http = _httpClientFactory.CreateClient(Utils.Web.PublicClient);
             http.Timeout = TimeSpan.FromSeconds(15);
 
             for (var attempt = 0; attempt < 3; attempt++)
@@ -194,7 +194,7 @@ namespace sblngavnav6.GVR
                     continue;
                 }
 
-                var bytes = url is null ? null : await CommonUtils.Web.DownloadAsync(http, url, ImageTools.MaxSourceBytes).ConfigureAwait(false);
+                var bytes = url is null ? null : await Utils.Web.DownloadAsync(http, url, ImageTools.MaxSourceBytes).ConfigureAwait(false);
 
                 if (url is not null && bytes is null)
                     continue;
@@ -207,13 +207,13 @@ namespace sblngavnav6.GVR
                     continue;
                 }
 
-                var title = GVRText.Plain(GenerateSentence(model, step, CommonUtils.RandomNumber(3, 6)));
+                var title = GVRText.Plain(GenerateSentence(model, step, Utils.RandomNumber(3, 6)));
                 if (title.Length == 0)
                     return false;
 
-                var caption = CommonUtils.RandomNumber(0, 1) == 0
+                var caption = Utils.RandomNumber(0, 1) == 0
                     ? null
-                    : GVRText.Plain(GenerateSentence(model, step, CommonUtils.RandomNumber(4, 10)));
+                    : GVRText.Plain(GenerateSentence(model, step, Utils.RandomNumber(4, 10)));
 
                 byte[] rendered;
                 await ImageTools.RenderGate.WaitAsync().ConfigureAwait(false);
@@ -369,7 +369,7 @@ namespace sblngavnav6.GVR
 
         private string GenerateMessage(Model model, int step, int wordCount)
         {
-            int sentenceCount = wordCount <= 5 ? 1 : wordCount <= 12 ? CommonUtils.RandomNumber(1, 2) : CommonUtils.RandomNumber(1, 3);
+            int sentenceCount = wordCount <= 5 ? 1 : wordCount <= 12 ? Utils.RandomNumber(1, 2) : Utils.RandomNumber(1, 3);
             int baseWords = wordCount / sentenceCount;
 
             var parts = new List<string>();
@@ -387,7 +387,7 @@ namespace sblngavnav6.GVR
             if (parts.Count > 1 && Random.Shared.NextDouble() < 0.25)
             {
                 var funny = FunnyInterjections.RandomList();
-                parts.Insert(CommonUtils.RandomNumber(1, parts.Count - 1), funny);
+                parts.Insert(Utils.RandomNumber(1, parts.Count - 1), funny);
             }
 
             return Polish(string.Join(" ", parts));
