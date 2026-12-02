@@ -152,7 +152,7 @@ namespace sblngavnav6.Audio8
                 extra.Add("⏸️ **На паузе**");
 
             if (player.IsRestored(track))
-                extra.Add($"♻️ **Восстановлен:** после перезапуска, {FormatAge(DateTimeOffset.UtcNow - (player.RestoredAt ?? DateTimeOffset.UtcNow))} назад");
+                extra.Add("♻️ **Восстановлен после перезапуска**");
 
             var description =
                 $"**👺 Трек:** {TrackLink(track.Title, track.Uri?.ToString())}\n" +
@@ -402,9 +402,9 @@ namespace sblngavnav6.Audio8
 
             var lines = new List<string>
             {
-                string.Join(" · ", sessionParts),
+                string.Join(" / ", sessionParts),
                 loadLine,
-                $"Spotify: кэш `{context.SpotifyCache}` · авто `{context.SpotifyAutoMatches}` / выбор `{context.SpotifyChoicePrompts}`"
+                $"Spotify: кэш `{context.SpotifyCache}`, авто `{context.SpotifyAutoMatches}` / выбор `{context.SpotifyChoicePrompts}`"
             };
 
             if (context.DbTotalsAvailable)
@@ -419,7 +419,7 @@ namespace sblngavnav6.Audio8
             if (context.SpotifyRateLimitSeconds > 0)
                 warnings.Add($"429 Spotify: `{context.SpotifyRateLimitSeconds}с`");
             if (warnings.Count > 0)
-                lines.Add(string.Join(" · ", warnings));
+                lines.Add(string.Join(", ", warnings));
 
             fields.Add(new EmbedFieldSpec("⚡ Audio8", string.Join("\n", lines), true));
 
