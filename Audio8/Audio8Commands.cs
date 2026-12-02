@@ -458,11 +458,8 @@ namespace sblngavnav6.Audio8
                 var enabled = _service.ToggleButtonLabels(Context.Guild.Id);
                 _ = _service.SaveSnapshotNowAsync();
 
-                await ReplyAsync(embed: await Audio8Embeds.Info(
-                    "плеер",
-                    enabled
-                        ? "Подписи кнопок **включены** (Скип, Луп, Назад, Пауза, Лист)"
-                        : "Подписи кнопок **выключены** (оставлены только иконки)"));
+                await ReplyAsync(embed: await Audio8Embeds.Accent("плеер",
+                    $"🎚️ Подписи кнопок плеера теперь: **{(enabled ? "включены" : "выключены")}**"));
 
                 var current = _service.GetPlayer(Context.Guild.Id);
                 if (current?.CurrentTrack is not null
@@ -748,7 +745,7 @@ namespace sblngavnav6.Audio8
         [Command("лавастат")]
         public async Task StatsAsync()
         {
-            var embed = _service.Stats.Build(_service.BuildStatsContext(_db, _spotify));
+            var embed = _service.Stats.Build(await _service.BuildStatsContextAsync(_db, _spotify));
             if (embed is null)
             {
                 await ReplyAsync("Статы пока нет...");

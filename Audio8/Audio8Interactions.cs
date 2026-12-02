@@ -21,6 +21,7 @@ namespace sblngavnav6.Audio8
         ulong RequestedByUserId,
         string[] TrackKeys,
         string PlaylistName,
+        string PlaylistUrl,
         DateTimeOffset CreatedAtUtc);
 
     internal sealed record Audio8PickState(
@@ -48,7 +49,7 @@ namespace sblngavnav6.Audio8
         ulong GuildId,
         ulong MessageId,
         ulong RequestedByUserId,
-        string TrackKey,
+        string[] TrackKeys,
         DateTimeOffset CreatedAtUtc);
 
     internal sealed class Audio8MessageStates
@@ -315,7 +316,7 @@ namespace sblngavnav6.Audio8
             builder.WithButton("Пропустить озвучку", VoteSkipId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiSkip));
 
         public static Action<ComponentBuilder, int> SkipToTrack() => (builder, _) =>
-            builder.WithButton("Скипнуть текущий", SkipToTrackId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiSkip));
+            builder.WithButton("Включить сейчас", SkipToTrackId, ButtonStyle.Secondary, new Emoji(Audio8Constants.EmojiSkip));
 
         public static Action<ComponentBuilder, int> RecentPlaylists(int count) => (builder, _) =>
         {
@@ -403,6 +404,7 @@ namespace sblngavnav6.Audio8
             if (kind is Audio8Announcement.None)
                 return;
 
+            _service.RecordTrackStarted();
             _db.EnqueuePlay(player.GuildId, args.Track, _service.GetVoiceListenerIds(player.GuildId));
 
             var channel = _service.ResolveTextChannel(player);
@@ -494,8 +496,12 @@ namespace sblngavnav6.Audio8
                 looped.RepeatMode = TrackRepeatMode.None;
 
             if (await TryReserveAsync(source, track).ConfigureAwait(false))
+            {
+                _service.RecordReserveSave();
                 return;
+            }
 
+            _service.RecordTrackError();
             await ReportTrackProblemAsync(source, track, userReason, logReason).ConfigureAwait(false);
 
             if (source is not Audio8Player player || player.SilentMode || track is null || !_service.IsBotInVoice(player.GuildId))
@@ -1063,7 +1069,7 @@ namespace sblngavnav6.Audio8
 
             var embed = state.PlaylistName is null && tracks.Count == 1
                 ? await Audio8Embeds.Hoisted(tracks[0])
-                : await Audio8Embeds.HoistedPlaylist(state.PlaylistName, tracks.Count);
+                : await Audio8Embeds.HoistedPlaylist(state.PlaylistName, state.PlaylistUrl, tracks.Count);
 
             await TryModifyOriginalAsync(component, embed, _service.BuildControls(Audio8Controls.SkipToTrack()));
 
@@ -1071,7 +1077,7 @@ namespace sblngavnav6.Audio8
                 state.GuildId,
                 component.Message.Id,
                 state.RequestedByUserId,
-                Audio8Service.TrackKey(tracks[0]),
+                tracks.Select(Audio8Service.TrackKey).ToArray(),
                 DateTimeOffset.UtcNow));
         }
 
@@ -1138,7 +1144,7 @@ namespace sblngavnav6.Audio8
                     state.GuildId,
                     component.Message.Id,
                     state.RequestedByUserId == 0 ? Context.User.Id : state.RequestedByUserId,
-                    Audio8Service.TrackKey(picked),
+                    [Audio8Service.TrackKey(picked)],
                     DateTimeOffset.UtcNow));
             }
         }
@@ -1209,13 +1215,19 @@ namespace sblngavnav6.Audio8
 
             await component.DeferAsync();
 
-            if (!await _service.SkipToQueuedAsync(player, state.TrackKey))
-            {
-                await TryFollowupAsync(component, "трек уже не первый в очереди", ephemeral: true);
-                return;
-            }
-
+            var result = await _service.SkipToQueuedAsync(player, state.TrackKeys);
             await TryModifyOriginalAsync(component, controls: _service.BuildControls(null));
+
+            switch (result)
+            {
+                case Audio8SkipQueuedResult.AlreadyPlaying:
+                    await TryFollowupAsync(component, "этот трек уже играет", ephemeral: true);
+                    break;
+
+                case Audio8SkipQueuedResult.NotFound:
+                    await TryFollowupAsync(component, "трек уже проиграл или убран из очереди", ephemeral: true);
+                    break;
+            }
         }
 
         [ComponentInteraction($"{Audio8Controls.RecentPlaylistId}:*")]
@@ -1315,6 +1327,7 @@ namespace sblngavnav6.Audio8
                             Context.User.Id,
                             outcome.HoistKeys,
                             outcome.PlaylistName,
+                            outcome.PlaylistUrl,
                             DateTimeOffset.UtcNow));
                     }
                     return;
@@ -1491,14 +1504,21 @@ namespace sblngavnav6.Audio8
     internal readonly record struct Audio8StatsContext(
         int Players,
         int Playing,
-        int Paused,
         int QueuedTracks,
-        int ActiveVotes,
-        int ActiveControls,
+        long SessionPlays,
+        long SessionErrors,
+        long SessionReserveSaves,
+        long LoadCount,
+        int AvgLoadMs,
+        int SpotifyCache,
+        long SpotifyAutoMatches,
+        long SpotifyChoicePrompts,
+        int SpotifyRateLimitSeconds,
         int BufferedPlays,
         int FlushBackoffSeconds,
-        int SpotifyCache,
-        int SpotifyRateLimitSeconds,
+        long DbTotalPlays,
+        long DbTotalLikes,
+        bool DbTotalsAvailable,
         DateTimeOffset? SnapshotAt,
         int SnapshotGuilds);
 

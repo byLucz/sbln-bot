@@ -276,10 +276,10 @@ namespace sblngavnav6.Audio8
                 $"💎 Трек {TrackLabel(track.Author, track.Title, track.Uri?.ToString())} добавлен в начало листа",
                 Color.Green);
 
-        public static Task<Embed> HoistedPlaylist(string playlistName, int count) =>
+        public static Task<Embed> HoistedPlaylist(string playlistName, string playlistUrl, int count) =>
             EmbedHandler.Music(
                 "играй+",
-                $"💎 Плейлист **{Truncate(string.IsNullOrWhiteSpace(playlistName) ? "плейлист" : playlistName, 80)}** (`{count}` трек(ов)) перемещён в начало листа",
+                $"💎 {TrackLink(string.IsNullOrWhiteSpace(playlistName) ? "плейлист" : playlistName, playlistUrl)} **перемещено в начало листа - {count}**",
                 Color.Green);
 
         public static Task<Embed> QueuePicked(Audio8QueuePick pick)
@@ -295,8 +295,8 @@ namespace sblngavnav6.Audio8
             else
             {
                 lines.Add(pick.PlayingNow
-                    ? $"▶️ Играет сейчас, следом в листе ещё **{pick.Tracks.Count - 1}** трек(ов):"
-                    : $"💎 Перемещено в начало листа (**{pick.Tracks.Count}** трек(ов)):");
+                    ? $"▶️ Играет сейчас, следом ещё **{pick.Tracks.Count - 1}** {TrackWord(pick.Tracks.Count - 1)}:"
+                    : $"💎 В начало листа - **{pick.Tracks.Count}** {TrackWord(pick.Tracks.Count)}:");
 
                 const int previewLimit = 10;
                 foreach (var (track, i) in pick.Tracks.Take(previewLimit).Select((t, idx) => (t, idx)))
@@ -369,7 +369,7 @@ namespace sblngavnav6.Audio8
             {
                 new("🎧 Плееры",
                     $"наших: `{context.Players}` / играет: `{context.Playing}`\n" +
-                    $"в очередях: `{context.QueuedTracks}` трек(ов)",
+                    $"в очередях: `{context.QueuedTracks}` {TrackWord(context.QueuedTracks)}",
                     true),
                 new("🖥️ Lavalink",
                     $"аптайм: `{FormatAge(statistics.Uptime)}`\n" +
@@ -390,14 +390,38 @@ namespace sblngavnav6.Audio8
                     true));
             }
 
-            var backoff = context.FlushBackoffSeconds > 0 ? $" (пауза {context.FlushBackoffSeconds}с)" : "";
-            var rateLimit = context.SpotifyRateLimitSeconds > 0 ? $" (429: {context.SpotifyRateLimitSeconds}с)" : "";
+            var sessionParts = new List<string> { $"за сессию: `{context.SessionPlays}` {TrackWord(context.SessionPlays)}" };
+            if (context.SessionErrors > 0)
+                sessionParts.Add($"ошибок: `{context.SessionErrors}`");
+            if (context.SessionReserveSaves > 0)
+                sessionParts.Add($"резерв спас: `{context.SessionReserveSaves}`");
 
-            fields.Add(new EmbedFieldSpec("⚡ Audio8",
-                $"пауза: `{context.Paused}` / голосования: `{context.ActiveVotes}`\n" +
-                $"кнопки: `{context.ActiveControls}` / буфер БД: `{context.BufferedPlays}`{backoff}\n" +
-                $"кэш Spotify: `{context.SpotifyCache}`{rateLimit}",
-                true));
+            var loadLine = context.LoadCount > 0
+                ? $"поиск: `~{context.AvgLoadMs}мс` ({context.LoadCount} запр.)"
+                : "поиск: `пока нет запросов`";
+
+            var lines = new List<string>
+            {
+                string.Join(" · ", sessionParts),
+                loadLine,
+                $"Spotify: кэш `{context.SpotifyCache}` · авто `{context.SpotifyAutoMatches}` / выбор `{context.SpotifyChoicePrompts}`"
+            };
+
+            if (context.DbTotalsAvailable)
+                lines.Add($"всего в БД: `{context.DbTotalPlays}` {TrackWord(context.DbTotalPlays)} / `{context.DbTotalLikes}` ❤️");
+
+            var warnings = new List<string>();
+            if (context.BufferedPlays > 0 || context.FlushBackoffSeconds > 0)
+            {
+                var backoff = context.FlushBackoffSeconds > 0 ? $" (пауза {context.FlushBackoffSeconds}с)" : "";
+                warnings.Add($"⚠️ буфер БД: `{context.BufferedPlays}`{backoff}");
+            }
+            if (context.SpotifyRateLimitSeconds > 0)
+                warnings.Add($"429 Spotify: `{context.SpotifyRateLimitSeconds}с`");
+            if (warnings.Count > 0)
+                lines.Add(string.Join(" · ", warnings));
+
+            fields.Add(new EmbedFieldSpec("⚡ Audio8", string.Join("\n", lines), true));
 
             fields.Add(new EmbedFieldSpec("💾 Снимок состояния",
                 context.SnapshotAt is null
@@ -510,6 +534,19 @@ namespace sblngavnav6.Audio8
                 Fields = fields,
                 Footer = $"powered by {EmbedHandler.AudioEngine}"
             });
+        }
+
+        private static string TrackWord(long count)
+        {
+            var mod100 = Math.Abs(count) % 100;
+            var mod10 = mod100 % 10;
+            return mod100 is >= 11 and <= 19
+                ? "треков"
+                : mod10 == 1
+                    ? "трек"
+                    : mod10 is >= 2 and <= 4
+                        ? "трека"
+                        : "треков";
         }
     }
 }
