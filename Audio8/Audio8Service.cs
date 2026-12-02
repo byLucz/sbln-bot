@@ -1299,18 +1299,71 @@ namespace sblngavnav6.Audio8
             }
         }
 
-        private async Task ClearMessageControlsByIdAsync(ITextChannel channel, ulong messageId)
+        private async Task RestoreNowPlayingPanelAsync(
+            Audio8Player player,
+            ITextChannel channel,
+            ulong previousMessageId,
+            CancellationToken cancellationToken)
         {
-            if (channel is null || messageId == 0)
-                return;
-
-            try
+            if (previousMessageId != 0)
             {
-                if (await channel.GetMessageAsync(messageId).ConfigureAwait(false) is IUserMessage message)
-                    await ModifyAsync(message, clearControls: true).ConfigureAwait(false);
+                IUserMessage existing = null;
+                var nearBottom = false;
+
+                try
+                {
+                    existing = await channel.GetMessageAsync(previousMessageId).ConfigureAwait(false) as IUserMessage;
+                    if (existing is not null)
+                    {
+                        var recent = await channel.GetMessagesAsync(limit: 3).FlattenAsync().ConfigureAwait(false);
+                        nearBottom = recent.Any(message => message.Id == existing.Id);
+                    }
+                }
+                catch (Exception ex) when (ex is HttpException or TimeoutException or OperationCanceledException) { }
+
+                if (existing is not null)
+                {
+                    if (nearBottom)
+                    {
+                        var revived = false;
+                        await player.RunNowPlayingAsync(async () =>
+                        {
+                            if (player.CurrentTrack is not { } activeTrack || player.State is PlayerState.Destroyed)
+                                return;
+
+                            player.TextChannelId = channel.Id;
+                            player.NowPlayingExpanded = false;
+                            player.NextNowPlayingGeneration();
+
+                            var embed = await Audio8Embeds.NowPlaying(activeTrack, player).ConfigureAwait(false);
+                            var paused = player.IsPaused || player.State is PlayerState.Paused;
+                            var controls = Audio8Controls.NowPlaying(
+                                player.RepeatEnabled,
+                                expanded: false,
+                                paused: paused,
+                                showLabels: GetButtonLabels(player.GuildId));
+
+                            try
+                            {
+                                await ModifyAsync(existing, embed, controls).ConfigureAwait(false);
+                                player.NowPlayingMessage = existing;
+                                player.MarkAnnounced(activeTrack);
+                                revived = true;
+                            }
+                            catch (Exception ex) when (ex is HttpException or TimeoutException) { }
+                        }, cancellationToken).ConfigureAwait(false);
+
+                        if (revived)
+                            return;
+                    }
+                    else
+                    {
+                        await ClearMessageControlsAsync(cancellationToken, existing).ConfigureAwait(false);
+                    }
+                }
             }
-            catch (Exception ex) when (ex is HttpException or TimeoutException or ObjectDisposedException) { }
-            catch (Exception) { }
+
+            await SendNowPlayingAsync(player, channel, cancellationToken).ConfigureAwait(false);
         }
 
         internal async Task<bool> RestoreAsync(Audio8GuildSnapshot snapshot, CancellationToken cancellationToken = default)
@@ -1395,16 +1448,13 @@ namespace sblngavnav6.Audio8
             }
             finally
             {
+                if (restoredTrack is not null)
+                    player.MarkAnnounced(restoredTrack);
                 player.SilentMode = false;
             }
 
             if (restoredTrack is not null && ResolveTextChannel(player) is { } textChannel)
-            {
-                if (snapshot.NowPlayingMessageId != 0)
-                    _ = ClearMessageControlsByIdAsync(textChannel, snapshot.NowPlayingMessageId);
-
-                await SendNowPlayingAsync(player, textChannel, cancellationToken).ConfigureAwait(false);
-            }
+                await RestoreNowPlayingPanelAsync(player, textChannel, snapshot.NowPlayingMessageId, cancellationToken).ConfigureAwait(false);
 
             return true;
         }
