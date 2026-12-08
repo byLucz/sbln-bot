@@ -332,9 +332,6 @@ namespace sblngavnav6.Audio8
             Audio8Player fallbackPlayer = null,
             bool reportSession = false)
         {
-            ITextChannel summaryChannel = null;
-            (int Tracks, TimeSpan Listened) session = default;
-
             var gate = GuildGate(guildId);
             await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
@@ -342,38 +339,36 @@ namespace sblngavnav6.Audio8
                 var player = GetPlayer(guildId) ?? fallbackPlayer;
                 if (player is null) return;
 
+                (IUserMessage Message, Embed Embed)? finalNowPlaying = null;
                 if (reportSession)
                 {
                     player.PauseSessionListening();
-                    session = player.SnapshotSession();
-                    if (session.Tracks > 0)
-                        summaryChannel = ResolveTextChannel(player);
+                    var session = player.SnapshotSession();
+                    var track = player.CurrentTrack ?? player.NowPlayingTrack;
+                    if (session.Tracks > 0 && player.NowPlayingMessage is { } npMsg && track is not null)
+                    {
+                        var embed = await Audio8Embeds.NowPlaying(track, player, session).ConfigureAwait(false);
+                        finalNowPlaying = (npMsg, embed);
+                    }
                 }
 
                 _voluntaryLeaves[guildId] = DateTimeOffset.UtcNow;
                 _states.DropGuild(guildId);
                 _ghostTicks.TryRemove(guildId, out _);
 
-                if (!await TeardownPlayerCoreAsync(player, cancellationToken).ConfigureAwait(false))
+                if (!await TeardownPlayerCoreAsync(player, cancellationToken, finalNowPlaying).ConfigureAwait(false))
                     _voluntaryLeaves.TryRemove(guildId, out _);
             }
             finally
             {
                 gate.Release();
             }
-
-            if (summaryChannel is not null)
-            {
-                try
-                {
-                    await SendAsync(summaryChannel, await Audio8Embeds.SessionEnded(session.Tracks, session.Listened).ConfigureAwait(false))
-                        .ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is HttpException or TimeoutException) { }
-            }
         }
 
-        private async Task<bool> TeardownPlayerCoreAsync(Audio8Player player, CancellationToken cancellationToken)
+        private async Task<bool> TeardownPlayerCoreAsync(
+            Audio8Player player,
+            CancellationToken cancellationToken,
+            (IUserMessage Message, Embed Embed)? finalNowPlaying = null)
         {
             var panels = player.DetachPanels();
             var ok = true;
@@ -388,6 +383,14 @@ namespace sblngavnav6.Audio8
             {
                 ok = false;
                 await LoggingService.LogWarningAsync(LogSource, $"Отключение плеера g={player.GuildId}: {ex.Message}").ConfigureAwait(false);
+            }
+
+            if (finalNowPlaying is { } final)
+            {
+                try { await ModifyAsync(final.Message, embed: final.Embed, clearControls: true).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is HttpException or TimeoutException or OperationCanceledException) { }
+
+                panels = panels.Where(msg => msg.Id != final.Message.Id).ToArray();
             }
 
             await ClearMessageControlsAsync(cancellationToken, panels).ConfigureAwait(false);

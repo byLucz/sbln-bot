@@ -136,13 +136,10 @@ namespace sblngavnav6.Audio8
         public static Task<Embed> Error(string sub, string error) =>
             EmbedHandler.MusicError(sub, error);
 
-        public static Task<Embed> SessionEnded(int tracks, TimeSpan listened) =>
-            EmbedHandler.Music(
-                "сессия",
-                $"🏁 **Сессия завершена**\nнаслушали на **{FormatAge(listened)}** / **{tracks}** {TrackWord(tracks)}",
-                Color.DarkPurple);
-
-        public static Task<Embed> NowPlaying(LavalinkTrack track, Audio8Player player)
+        public static Task<Embed> NowPlaying(
+            LavalinkTrack track,
+            Audio8Player player,
+            (int Tracks, TimeSpan Listened)? sessionEnded = null)
         {
             var extra = new List<string>();
 
@@ -160,11 +157,14 @@ namespace sblngavnav6.Audio8
             if (player.AutoplayEnabled)
                 extra.Add("📻 **Радио:** вкл");
 
-            if (player.IsPaused || player.State is PlayerState.Paused)
+            if (sessionEnded is null && (player.IsPaused || player.State is PlayerState.Paused))
                 extra.Add("⏸️ **На паузе**");
 
             if (player.IsRestored(track))
                 extra.Add("♻️ **Восстановлен после перезапуска**");
+
+            if (sessionEnded is { Tracks: > 0 } ended)
+                extra.Add($"🏁 **Сессия завершена:** наслушали на **{FormatAge(ended.Listened)}** / **{ended.Tracks}** {TrackWord(ended.Tracks)}");
 
             var description =
                 $"**👺 Трек:** {TrackLink(track.Title, track.Uri?.ToString())}\n" +
