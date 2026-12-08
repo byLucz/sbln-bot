@@ -335,12 +335,26 @@ namespace sblngavnav6.Common
                 static bool IsNoiseSep(char ch) => char.IsWhiteSpace(ch) || ch is '-' or '|' or ',';
             }
 
+            public static string CleanTrackAuthor(string? author)
+            {
+                if (!HasVisible(author))
+                    return "";
+
+                var a = CollapseSpaces(author);
+                if (a.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase))
+                    a = a[..^8].Trim();
+
+                return !HasVisible(a)
+                    || a.Equals("unknown", StringComparison.OrdinalIgnoreCase)
+                    || a.Equals("unknown artist", StringComparison.OrdinalIgnoreCase)
+                    ? ""
+                    : a;
+            }
+
             public static string TrackLabel(string? author, string? title, string? url, int maxAuthor = 0, int maxTitle = 0)
             {
-                var a = HasVisible(author) ? CollapseSpaces(author) : null;
-                if (a?.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase) == true)
-                    a = a[..^8].Trim();
-                if (!HasVisible(a) || a.Equals("unknown", StringComparison.OrdinalIgnoreCase) || a.Equals("unknown artist", StringComparison.OrdinalIgnoreCase))
+                var a = CleanTrackAuthor(author);
+                if (a.Length == 0)
                     a = null;
 
                 var t = HasVisible(title) ? CleanTrackTitle(title) : null;

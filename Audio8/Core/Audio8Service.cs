@@ -230,13 +230,9 @@ namespace sblngavnav6.Audio8
             var title = CleanTrackTitle(track.Title);
             if (string.IsNullOrEmpty(title))
                 title = "трек";
-            var author = CollapseSpaces(track.Author ?? "");
-            if (author.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase))
-                author = author[..^8].Trim();
+            var author = CleanTrackAuthor(track.Author);
 
-            var hideAuthor = string.IsNullOrWhiteSpace(author)
-                || author.Equals("unknown", StringComparison.OrdinalIgnoreCase)
-                || author.Equals("unknown artist", StringComparison.OrdinalIgnoreCase)
+            var hideAuthor = string.IsNullOrEmpty(author)
                 || title.Contains(author, StringComparison.OrdinalIgnoreCase);
 
             var text = hideAuthor ? title : $"{author} - {title}";

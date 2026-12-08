@@ -17,15 +17,7 @@ namespace sblngavnav6.Audio8
             ("all", "Всё время")
         ];
 
-        private static readonly (string Key, string Label, string Emote)[] GuildTabs =
-        [
-            ("ov", "Обзор", "📊"),
-            ("tr", "Треки", "🎵"),
-            ("au", "Авторы", "👤"),
-            ("ls", "Топ", "🏆")
-        ];
-
-        private static readonly (string Key, string Label, string Emote)[] UserTabs =
+        private static readonly (string Key, string Label, string Emote)[] Tabs =
         [
             ("ov", "Обзор", "📊"),
             ("tr", "Треки", "🎵"),
@@ -64,7 +56,6 @@ namespace sblngavnav6.Audio8
                 || context.SpotifyRateLimitSeconds > 0
                 || statistics.ProcessorUsage.SystemLoad > 0.75;
 
-            var healthColor = hasLoss ? Color.Red : hasWarn ? Color.Orange : Color.Green;
             var statusBadge = hasLoss ? "🔴 потери фреймов" : hasWarn ? "🟡 есть предупреждения" : "🟢 в норме";
 
             var usedMb = statistics.MemoryUsage.UsedMemory / 1024 / 1024;
@@ -120,9 +111,7 @@ namespace sblngavnav6.Audio8
             if (warnings.Count > 0)
                 audioLines.Add(string.Join(", ", warnings));
 
-            audioLines.Add($"🔁 **Резерв (yt-dlp):** {reserveStatus}");
-
-            return ComponentsV2Handler.Card(healthColor)
+            return ComponentsV2Handler.MusicCard()
                 .HeaderWithButton(
                     $"## 🎛️ LavaStats\n-# {statusBadge}, обновлено {FormatAge(age)} назад",
                     "Обновить",
@@ -133,6 +122,8 @@ namespace sblngavnav6.Audio8
                 .Text(string.Join("\n", coreLines))
                 .Divider(SeparatorSpacingSize.Large)
                 .Text(string.Join("\n", audioLines))
+                .Divider()
+                .Text($"🔁 **Резерв (yt-dlp):** {reserveStatus}")
                 .Footer($"{EmbedHandler.MusicFooter} & sbln статистикс🔭")
                 .Build();
         }
@@ -149,11 +140,18 @@ namespace sblngavnav6.Audio8
 
             var card = ComponentsV2Handler.MusicCard()
                 .HeaderWithButton(
-                    $"## {EmbedHandler.MusicFooter}, статистика\n-# {Truncate(guildName, 50)}, {periodLabel}",
+                    $"## {EmbedHandler.MusicFooter}, статистика",
                     "Моя стата",
                     $"{Controls.MusicStatsV2}:h:me:ov:{periodKey}",
                     ButtonStyle.Secondary,
-                    new Emoji("👤"));
+                    new Emoji("👤"))
+                .HeaderWithButton(
+                    $"**{Truncate(guildName, 50)}**\n-# {periodLabel}",
+                    "Топ",
+                    $"{Controls.MusicStatsV2}:h:g:ls:{periodKey}",
+                    tab == "ls" ? ButtonStyle.Primary : ButtonStyle.Secondary,
+                    new Emoji("🏆"),
+                    disabled: tab == "ls");
 
             if (stats.TotalPlays == 0)
             {
@@ -186,7 +184,7 @@ namespace sblngavnav6.Audio8
                         {
                             blocks.Add("**🏆 Топ слушателей**\n" + string.Join("\n",
                                 stats.TopListeners.Take(3).Select((l, i) =>
-                                    $"{RankBadge(i)} **{Truncate(userName(l.UserId), 28)}** - {l.Plays} ({FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, l.DurationMs)))})")));
+                                    $"{RankMedal(i)} **{Truncate(userName(l.UserId), 28)}** - {l.Plays} ({FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, l.DurationMs)))})")));
                         }
 
                         if (blocks.Count > 0)
@@ -197,7 +195,7 @@ namespace sblngavnav6.Audio8
 
             return card
                 .Divider()
-                .ActionRow(row => AddTabButtons(row, GuildTabs, "g", tab, periodKey))
+                .ActionRow(row => AddTabButtons(row, Tabs, "g", tab, periodKey))
                 .ActionRow(row => AddPeriodButtons(row, "g", tab, periodKey))
                 .Footer($"powered by {EmbedHandler.AudioEngine}")
                 .Build();
@@ -255,7 +253,7 @@ namespace sblngavnav6.Audio8
                         {
                             blocks.Add("**👤 Кого слушает чаще**\n" + string.Join("\n",
                                 stats.TopAuthors.Take(3).Select((a, i) =>
-                                    $"{RankBadge(i)} **{Truncate(a.Author, 45)}** ({a.Plays})")));
+                                    $"{RankMedal(i)} **{Truncate(a.Author, 45)}** ({a.Plays})")));
                         }
 
                         if (blocks.Count > 0)
@@ -266,7 +264,7 @@ namespace sblngavnav6.Audio8
 
             return card
                 .Divider()
-                .ActionRow(row => AddTabButtons(row, UserTabs, scope, tab, periodKey))
+                .ActionRow(row => AddTabButtons(row, Tabs, scope, tab, periodKey))
                 .ActionRow(row => AddPeriodButtons(row, scope, tab, periodKey))
                 .Footer($"powered by {EmbedHandler.AudioEngine}")
                 .Build();
@@ -277,10 +275,20 @@ namespace sblngavnav6.Audio8
             var safeTotalMs = Math.Max(0, totalDurationMs);
             var totalTime = TimeSpan.FromMilliseconds(safeTotalMs);
             var avgTrack = TimeSpan.FromMilliseconds(safeTotalMs / Math.Max(1, totalPlays));
-            var diversity = Math.Clamp((double)uniqueTracks / Math.Max(1, totalPlays), 0, 1);
+            var summary = $"📊 **Итого:** `{totalPlays}` {Audio8Embeds.TrackWord(totalPlays)} (уникальных `{uniqueTracks}`), время `{FormatAge(totalTime)}`, ср. трек `{FormatAge(avgTrack)}`";
+
+            if (totalPlays < 2)
+            {
+                card.Divider().Text(summary);
+                return;
+            }
+
+            var diversity = uniqueTracks <= 1
+                ? 0d
+                : Math.Clamp((double)(uniqueTracks - 1) / (totalPlays - 1), 0, 1);
 
             card.Divider().Text(
-                $"📊 **Итого:** `{totalPlays}` {Audio8Embeds.TrackWord(totalPlays)} (уникальных `{uniqueTracks}`), время `{FormatAge(totalTime)}`, ср. трек `{FormatAge(avgTrack)}`\n" +
+                $"{summary}\n" +
                 $"🎨 **Разнообразие:** `{ComponentsV2Handler.Bar(diversity, 10)}` `{Percent(diversity, 0)}`");
         }
 
@@ -301,14 +309,16 @@ namespace sblngavnav6.Audio8
             {
                 var l = listeners[i];
                 var dur = FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, l.DurationMs)));
-                var line = $"{RankBadge(i)} **{Truncate(userName(l.UserId), 32)}**\n{l.Plays} {Audio8Embeds.TrackWord(l.Plays)}, {dur}";
+                var name = Truncate(userName(l.UserId), 32);
+                var title = i < 3 ? $"**{RankMedal(i)} {name}**" : $"{i + 1} {name}";
+                var line = $"{title}\n{l.Plays} {Audio8Embeds.TrackWord(l.Plays)}, {dur}";
 
                 card.HeaderWithButton(
                     line,
-                    "Профиль",
+                    null,
                     $"{Controls.MusicStatsV2}:u:{l.UserId}:ov:{periodKey}",
                     ButtonStyle.Secondary,
-                    new Emoji("👤"));
+                    new Emoji("🪪"));
             }
         }
 
@@ -317,7 +327,11 @@ namespace sblngavnav6.Audio8
             if (tracks.Count == 0)
                 return $"**{title}**\n*данных нет*";
 
-            var lines = tracks.Take(9).Select((t, i) => $"{RankBadge(i)} **{FormatTrackName(t)}** ({t.Plays})");
+            var lines = tracks.Take(9).Select((t, i) =>
+            {
+                var name = FormatTrackName(t);
+                return i < 3 ? $"**{i + 1} {name}** ({t.Plays})" : $"{i + 1} {name} ({t.Plays})";
+            });
             return $"**{title}**\n" + string.Join("\n", lines);
         }
 
@@ -326,17 +340,21 @@ namespace sblngavnav6.Audio8
             if (authors.Count == 0)
                 return $"**{title}**\n*данных нет*";
 
-            var lines = authors.Take(9).Select((a, i) => $"{RankBadge(i)} **{Truncate(a.Author, 45)}** ({a.Plays})");
+            var lines = authors.Take(9).Select((a, i) =>
+            {
+                var name = Truncate(a.Author, 45);
+                return i < 3 ? $"**{i + 1} {name}** ({a.Plays})" : $"{i + 1} {name} ({a.Plays})";
+            });
             return $"**{title}**\n" + string.Join("\n", lines);
         }
 
         private static string FormatCompactTracks(IEnumerable<Audio8RankedTrack> tracks) =>
-            string.Join("\n", tracks.Select((t, i) => $"{RankBadge(i)} **{FormatTrackName(t)}** ({t.Plays})"));
+            string.Join("\n", tracks.Select((t, i) => $"{RankMedal(i)} **{FormatTrackName(t)}** ({t.Plays})"));
 
         private static string FormatTrackName(Audio8RankedTrack t) =>
             TrackLabel(t.Author, t.Title, null, maxAuthor: 22, maxTitle: 36);
 
-        private static string RankBadge(int index) => index switch
+        private static string RankMedal(int index) => index switch
         {
             0 => "🥇",
             1 => "🥈",

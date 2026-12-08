@@ -388,11 +388,14 @@ namespace sblngavnav6.Audio8
                 ? listenerIds.Distinct().ToArray()
                 : [];
 
+            var cleanTitle = CleanTrackTitle(track.Title);
+            var cleanAuthor = CleanTrackAuthor(track.Author);
+
             var record = new PlayRecord(
                 guildId,
                 Truncate(Audio8Service.TrackKey(track), 255),
-                Truncate(string.IsNullOrWhiteSpace(track.Title) ? "Track" : track.Title.Trim(), 255),
-                Truncate(track.Author?.Trim() ?? "", 255),
+                Truncate(string.IsNullOrEmpty(cleanTitle) ? "Track" : cleanTitle, 255),
+                Truncate(cleanAuthor, 255),
                 Truncate(track.SourceName?.Trim() ?? "", 32),
                 durationMs,
                 listeners,
