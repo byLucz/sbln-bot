@@ -1,6 +1,5 @@
 using Discord;
 using Lavalink4NET.Players;
-using Lavalink4NET.Rest.Entities.Usage;
 using Lavalink4NET.Tracks;
 using sblngavnav6.Common;
 using System.Text;
@@ -375,83 +374,6 @@ namespace sblngavnav6.Audio8
                 Footer = EmbedHandler.VoteFooter
             });
 
-        public static Embed Stats(LavalinkServerStatistics statistics, TimeSpan age, Audio8StatsContext context)
-        {
-            var fields = new List<EmbedFieldSpec>
-            {
-                new("🎧 Плееры",
-                    $"наших: `{context.Players}` / играет: `{context.Playing}`\n" +
-                    $"в очередях: `{context.QueuedTracks}` {TrackWord(context.QueuedTracks)}",
-                    true),
-                new("🖥️ Lavalink",
-                    $"аптайм: `{FormatAge(statistics.Uptime)}`\n" +
-                    $"нагрузка: `{Percent(statistics.ProcessorUsage.LavalinkLoad, 1)}` из `{Percent(statistics.ProcessorUsage.SystemLoad, 1)}`\n" +
-                    $"память: `{statistics.MemoryUsage.UsedMemory / 1024 / 1024}` / `{statistics.MemoryUsage.AllocatedMemory / 1024 / 1024}`MB",
-                    true)
-            };
-
-            if (statistics.FrameStatistics is { } frames)
-            {
-                var lost = frames.NulledFrames + Math.Max(0, frames.DeficitFrames);
-                var total = frames.SentFrames + lost;
-                var lossRate = total > 0 ? (double)lost / total : 0;
-
-                fields.Add(new EmbedFieldSpec("📶 Качество звука",
-                    $"потери: `{Percent(lossRate, 2)}` ({lost} из {total})\n" +
-                    $"{(lossRate > 0.02 ? "⚠️ заикания вероятны" : "✅ в норме")}",
-                    true));
-            }
-
-            var sessionParts = new List<string> { $"за сессию: `{context.SessionPlays}` {TrackWord(context.SessionPlays)}" };
-            if (context.SessionErrors > 0)
-                sessionParts.Add($"ошибок: `{context.SessionErrors}`");
-            if (context.SessionReserveSaves > 0)
-                sessionParts.Add($"резерв спас: `{context.SessionReserveSaves}`");
-
-            var loadLine = context.LoadCount > 0
-                ? $"поиск: `~{context.AvgLoadMs}мс` ({context.LoadCount} запр.)"
-                : "поиск: `пока нет запросов`";
-
-            var lines = new List<string>
-            {
-                string.Join(" / ", sessionParts),
-                loadLine,
-                $"Spotify: кэш `{context.SpotifyCache}`, авто `{context.SpotifyAutoMatches}` / выбор `{context.SpotifyChoicePrompts}`"
-            };
-
-            if (context.DbTotalsAvailable)
-                lines.Add($"всего в БД: `{context.DbTotalPlays}` {TrackWord(context.DbTotalPlays)} / `{context.DbTotalLikes}` ❤️");
-
-            var warnings = new List<string>();
-            if (context.BufferedPlays > 0 || context.FlushBackoffSeconds > 0)
-            {
-                var backoff = context.FlushBackoffSeconds > 0 ? $" (пауза {context.FlushBackoffSeconds}с)" : "";
-                warnings.Add($"⚠️ буфер БД: `{context.BufferedPlays}`{backoff}");
-            }
-            if (context.SpotifyRateLimitSeconds > 0)
-                warnings.Add($"429 Spotify: `{context.SpotifyRateLimitSeconds}с`");
-            if (warnings.Count > 0)
-                lines.Add(string.Join(", ", warnings));
-
-            fields.Add(new EmbedFieldSpec("⚡ Audio8", string.Join("\n", lines), true));
-
-            fields.Add(new EmbedFieldSpec("💾 Снимок состояния",
-                context.SnapshotAt is null
-                    ? "`ещё не сохранялся`"
-                    : $"сохранён `{FormatAge(DateTimeOffset.UtcNow - context.SnapshotAt.Value)}` назад\n" +
-                      $"гильдий в снимке: `{context.SnapshotGuilds}`",
-                true));
-
-            return EmbedHandler.Build(new EmbedSpec
-            {
-                Title = "🎛️ LavaStats",
-                Description = $"данные Lavalink обновлены {FormatAge(age)} назад",
-                Color = Color.Purple,
-                Fields = fields,
-                Footer = $"{EmbedHandler.MusicFooter} & sbln статистикс🔭"
-            });
-        }
-
         public static Embed QueuePage(string body) =>
             EmbedHandler.Build(new EmbedSpec
             {
@@ -475,94 +397,7 @@ namespace sblngavnav6.Audio8
                 Footer = $"powered by {EmbedHandler.AudioEngine}"
             });
 
-        public static Task<Embed> GuildStats(
-            string guildName,
-            string periodLabel,
-            Audio8GuildStats stats,
-            Func<ulong, string> userName)
-        {
-            var fields = new List<EmbedFieldSpec>
-            {
-                new("📊 Итого",
-                    $"треков: **{stats.TotalPlays}** (уникальных: **{stats.UniqueTracks}**)\n" +
-                    $"время: **{FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, stats.TotalDurationMs)))}**")
-            };
-
-            if (stats.TopTracks.Count > 0)
-            {
-                var lines = stats.TopTracks.Select((t, i) =>
-                {
-                    var label = string.IsNullOrWhiteSpace(t.Author)
-                        ? Truncate(t.Title, 55)
-                        : $"{Truncate(t.Title, 40)} - {Truncate(t.Author, 25)}";
-                    return $"{i + 1}. **{label}** ({t.Plays})";
-                });
-                fields.Add(new EmbedFieldSpec("🎵 Топ треков", string.Join("\n", lines)));
-            }
-
-            if (stats.TopAuthors.Count > 0)
-            {
-                var lines = stats.TopAuthors.Select((a, i) =>
-                    $"{i + 1}. **{Truncate(a.Author, 45)}** ({a.Plays})");
-                fields.Add(new EmbedFieldSpec("👤 Популярные авторы", string.Join("\n", lines), true));
-            }
-
-            if (stats.TopListeners.Count > 0)
-            {
-                var lines = stats.TopListeners.Select((l, i) =>
-                    $"{i + 1}. **{Truncate(userName(l.UserId), 28)}** - {l.Plays} ({FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, l.DurationMs)))})");
-                fields.Add(new EmbedFieldSpec("🎧 Главные слушатели", string.Join("\n", lines), true));
-            }
-
-            return EmbedHandler.BuildAsync(new EmbedSpec
-            {
-                Title = $"{EmbedHandler.MusicFooter}, статистика",
-                Description = $"**{guildName}** ({periodLabel})",
-                Color = Color.Purple,
-                Fields = fields,
-                Footer = $"powered by {EmbedHandler.AudioEngine}"
-            });
-        }
-
-        public static Task<Embed> UserStats(string displayName, string periodLabel, Audio8UserStats stats)
-        {
-            var fields = new List<EmbedFieldSpec>
-            {
-                new("📊 Итого",
-                    $"треков: **{stats.TotalPlays}** (уникальных: **{stats.UniqueTracks}**)\n" +
-                    $"время: **{FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, stats.TotalDurationMs)))}**")
-            };
-
-            if (stats.TopTracks.Count > 0)
-            {
-                var lines = stats.TopTracks.Select((t, i) =>
-                {
-                    var label = string.IsNullOrWhiteSpace(t.Author)
-                        ? Truncate(t.Title, 55)
-                        : $"{Truncate(t.Title, 40)} - {Truncate(t.Author, 25)}";
-                    return $"{i + 1}. **{label}** ({t.Plays})";
-                });
-                fields.Add(new EmbedFieldSpec("🎵 Любимые треки", string.Join("\n", lines)));
-            }
-
-            if (stats.TopAuthors.Count > 0)
-            {
-                var lines = stats.TopAuthors.Select((a, i) =>
-                    $"{i + 1}. **{Truncate(a.Author, 45)}** ({a.Plays})");
-                fields.Add(new EmbedFieldSpec("👤 Кого слушает чаще", string.Join("\n", lines)));
-            }
-
-            return EmbedHandler.BuildAsync(new EmbedSpec
-            {
-                Title = $"{EmbedHandler.MusicFooter}, статистика",
-                Description = $"**{displayName}** ({periodLabel})",
-                Color = Color.Purple,
-                Fields = fields,
-                Footer = $"powered by {EmbedHandler.AudioEngine}"
-            });
-        }
-
-        private static string TrackWord(long count)
+        internal static string TrackWord(long count)
         {
             var mod100 = Math.Abs(count) % 100;
             var mod10 = mod100 % 10;

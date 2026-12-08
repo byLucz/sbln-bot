@@ -86,6 +86,8 @@ namespace sblngavnav6.Audio8
             public const string LikesPlay = "a8likesplay";
             public const string SpotifyLikePick = "a8slike";
             public const string Config = "a8cfg";
+            public const string LavaStatsV2 = "a8lstat";
+            public const string MusicStatsV2 = "a8mstat";
         }
 
         public static class Emojis

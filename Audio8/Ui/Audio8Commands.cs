@@ -725,21 +725,6 @@ namespace sblngavnav6.Audio8
             await _vote.RunAsync(player, statusMessage, items, winner, http);
         }
 
-        [Command("лавастат")]
-        public async Task StatsAsync()
-        {
-            var embed = _service.Stats.Build(await _service.BuildStatsContextAsync(_db, _spotify));
-            if (embed is null)
-            {
-                await ReplyAsync("Статы пока нет...");
-                return;
-            }
-
-            await ReplyAsync(embed: embed.ToEmbedBuilder()
-                .AddField("🔁 Резерв (yt-dlp)", await _reserve.StatusAsync(), true)
-                .Build());
-        }
-
         [Command("лайки")]
         [Alias("мои", "любимые")]
         public async Task LikesAsync()
@@ -775,95 +760,6 @@ namespace sblngavnav6.Audio8
                 await Audio8Embeds.Accent("лайки",
                     $"❤️ **[Плейлист {name}]({playlist.Value.PlaylistUrl})**\nТреков в плейлисте: **{playlist.Value.Count}**"),
                 Audio8Controls.LikesCard(Context.User.Id));
-        }
-
-        [Command("музстат")]
-        [Alias("мстат", "музтоп")]
-        [Cooldown(5)]
-        public async Task MusicStatsAsync([Remainder] string arg = null)
-        {
-            if (!Audio8Db.Configured)
-            {
-                await ReplyAsync(embed: await Audio8Embeds.Error("статистика", "база статистики Audio8 не настроена"));
-                return;
-            }
-
-            var (sinceUtc, periodLabel, targetUser) = ParseStatsQuery(arg);
-
-            try
-            {
-                if (targetUser is not null)
-                {
-                    var userStats = await _db.GetUserStatsAsync(Context.Guild.Id, targetUser.Id, sinceUtc);
-                    if (userStats.TotalPlays == 0)
-                    {
-                        await ReplyAsync(embed: await Audio8Embeds.Accent("статистика", $"за период «{periodLabel}» прослушиваний нет"));
-                        return;
-                    }
-
-                    var userLabel = targetUser is IGuildUser gu ? gu.DisplayName : targetUser.Username;
-                    await ReplyAsync(embed: await Audio8Embeds.UserStats(userLabel, periodLabel, userStats));
-                    return;
-                }
-
-                var guildStats = await _db.GetGuildStatsAsync(Context.Guild.Id, sinceUtc);
-                if (guildStats.TotalPlays == 0)
-                {
-                    await ReplyAsync(embed: await Audio8Embeds.Accent("статистика", $"за период «{periodLabel}» прослушиваний нет"));
-                    return;
-                }
-
-                await ReplyAsync(embed: await Audio8Embeds.GuildStats(
-                    Context.Guild.Name,
-                    periodLabel,
-                    guildStats,
-                    id => Context.Guild.GetUser(id)?.DisplayName ?? $"<@{id}>"));
-            }
-            catch (Exception ex)
-            {
-                await LoggingService.LogWarningAsync(LogSource, $"Не удалось получить музстат g={Context.Guild.Id}: {ex.Message}");
-                await ReplyAsync(embed: await Audio8Embeds.Error("статистика", "не удалось прочитать статистику из БД"));
-            }
-        }
-
-        private (DateTime? SinceUtc, string PeriodLabel, IUser TargetUser) ParseStatsQuery(string arg)
-        {
-            DateTime? sinceUtc = null;
-            var periodLabel = "за всё время";
-            IUser targetUser = Context.Message.MentionedUsers.FirstOrDefault();
-
-            if (string.IsNullOrWhiteSpace(arg))
-                return (sinceUtc, periodLabel, targetUser);
-
-            foreach (var raw in arg.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                var token = raw.ToLowerInvariant();
-                if (token is "1д" or "день" or "24ч" or "1d")
-                {
-                    sinceUtc = DateTime.UtcNow.AddDays(-1);
-                    periodLabel = "за 24 часа";
-                }
-                else if (token is "7д" or "неделя" or "7d")
-                {
-                    sinceUtc = DateTime.UtcNow.AddDays(-7);
-                    periodLabel = "за 7 дней";
-                }
-                else if (token is "30д" or "месяц" or "30d")
-                {
-                    sinceUtc = DateTime.UtcNow.AddDays(-30);
-                    periodLabel = "за 30 дней";
-                }
-                else if (token is "я" or "me")
-                {
-                    targetUser ??= Context.User;
-                }
-                else if (targetUser is null && ulong.TryParse(token, out var userId))
-                {
-                    targetUser = Context.Guild.GetUser(userId) ?? Context.Client.GetUser(userId);
-                }
-            }
-
-            return (sinceUtc, periodLabel, targetUser);
         }
 
         private async Task<Audio8Player> EnsurePlayerAsync(bool allowDuringVote = false)

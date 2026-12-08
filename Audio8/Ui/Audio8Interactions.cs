@@ -1661,18 +1661,14 @@ namespace sblngavnav6.Audio8
             _audioService.WebSocketClosed += OnWebSocketClosedAsync;
         }
 
-        public Embed Build(Audio8StatsContext context)
+        public bool TryGetSnapshot(out LavalinkServerStatistics statistics, out TimeSpan age)
         {
-            LavalinkServerStatistics snapshot;
-            DateTimeOffset at;
-
             lock (_gate)
             {
-                snapshot = _latest;
-                at = _latestAtUtc;
+                statistics = _latest;
+                age = statistics is null ? TimeSpan.Zero : DateTimeOffset.UtcNow - _latestAtUtc;
+                return statistics is not null;
             }
-
-            return snapshot is null ? null : Audio8Embeds.Stats(snapshot, DateTimeOffset.UtcNow - at, context);
         }
 
         private Task OnStatisticsUpdatedAsync(object sender, StatisticsUpdatedEventArgs args)
