@@ -25,12 +25,17 @@ namespace sblngavnav6.Data
 
         public static async Task<bool> CanConnect()
         {
+            var connectionString = Global.Vars.Cfg.connectionString;
+            if (string.IsNullOrWhiteSpace(connectionString))
+                throw new InvalidOperationException("В конфиге не задан System:DbConnectionString");
+
             try
             {
-                await using var conn = await DbAsync().ConfigureAwait(false);
+                await using var conn = new MySqlConnection(connectionString);
+                await conn.OpenAsync().ConfigureAwait(false);
                 return true;
             }
-            catch
+            catch (Exception ex) when (ex is MySqlException or TimeoutException)
             {
                 return false;
             }

@@ -95,9 +95,11 @@ namespace sblngavnav6.Audio8
                     return;
                 }
 
-                var captured = await CaptureAndSilenceAsync(player, token).ConfigureAwait(false);
-                snapshot = captured.Playback;
-                _states.SetVoteSnapshot(player.GuildId, statusMessage.Id, captured.Persistent);
+                await CaptureAndSilenceAsync(player, (playback, persistent) =>
+                {
+                    snapshot = playback;
+                    _states.SetVoteSnapshot(player.GuildId, statusMessage.Id, persistent);
+                }, token).ConfigureAwait(false);
 
                 var started = player.WaitForTrackStartAsync(Timeouts.TrackStartTimeout, token);
                 await player.PlayAsync(voteTrack, enqueue: false, cancellationToken: token).ConfigureAwait(false);
@@ -144,8 +146,9 @@ namespace sblngavnav6.Audio8
             catch (Exception ex) when (ex is HttpException or TimeoutException) { }
         }
 
-        private static Task<(Audio8PlaybackSnapshot Playback, Audio8GuildSnapshot Persistent)> CaptureAndSilenceAsync(
+        private static Task CaptureAndSilenceAsync(
             Audio8Player player,
+            Action<Audio8PlaybackSnapshot, Audio8GuildSnapshot> onCaptured,
             CancellationToken cancellationToken)
         {
             return player.LockedAsync(async () =>
@@ -165,6 +168,8 @@ namespace sblngavnav6.Audio8
                     player.BassBoostLevel,
                     filterPreset);
 
+                onCaptured(snapshot, persistent);
+
                 player.SilentMode = true;
                 player.RepeatMode = TrackRepeatMode.None;
                 await player.Queue.ClearAsync(cancellationToken).ConfigureAwait(false);
@@ -177,8 +182,6 @@ namespace sblngavnav6.Audio8
 
                 if (wasPaused)
                     await player.ResumeAsync(cancellationToken).ConfigureAwait(false);
-
-                return (snapshot, persistent);
             }, cancellationToken);
         }
 

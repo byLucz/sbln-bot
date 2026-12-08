@@ -1,5 +1,6 @@
 using Discord;
 using Discord.Net;
+using System.Globalization;
 
 namespace sblngavnav6.Common
 {
@@ -655,18 +656,19 @@ namespace sblngavnav6.Common
                 if (string.IsNullOrWhiteSpace(input))
                     return false;
 
-                var parts = input.Trim().Split(':', StringSplitOptions.RemoveEmptyEntries);
+                var parts = input.Trim().Split(':');
                 if (parts.Length is < 2 or > 3)
                     return false;
 
                 int hours = 0, minutes, seconds;
 
-                if (parts.Length == 3 && !int.TryParse(parts[0], out hours))
+                if (parts.Length == 3 && !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out hours))
                     return false;
 
                 var offset = parts.Length == 3 ? 1 : 0;
 
-                if (!int.TryParse(parts[offset], out minutes) || !int.TryParse(parts[offset + 1], out seconds))
+                if (!int.TryParse(parts[offset], NumberStyles.None, CultureInfo.InvariantCulture, out minutes)
+                    || !int.TryParse(parts[offset + 1], NumberStyles.None, CultureInfo.InvariantCulture, out seconds))
                     return false;
 
                 if (hours is < 0 or > 9999 || minutes is < 0 or > 59 || seconds is < 0 or > 59)
