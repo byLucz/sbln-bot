@@ -995,7 +995,7 @@ namespace sblngavnav6.Audio8
                     continue;
 
                 var candidate = player.CurrentTrack;
-                if (candidate is null || candidate.Duration <= TimeSpan.Zero)
+                if (candidate is null || candidate.Duration <= TimeSpan.Zero || candidate.Duration >= Timeouts.SuspiciousDuration)
                     continue;
 
                 var position = player.Position?.Position;

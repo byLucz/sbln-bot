@@ -158,26 +158,29 @@ namespace sblngavnav6.Audio8
             return DecodeMp3(mp3Stream);
         }
 
+        private sealed class MpegSampleProvider(NLayer.MpegFile mpeg) : ISampleProvider
+        {
+            private readonly float[] _scratch = new float[4096];
+
+            public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(mpeg.SampleRate, mpeg.Channels);
+
+            public int Read(Span<float> buffer)
+            {
+                var take = Math.Min(buffer.Length, _scratch.Length);
+                var read = mpeg.ReadSamples(_scratch, 0, take);
+                if (read > 0)
+                    _scratch.AsSpan(0, read).CopyTo(buffer);
+                return read;
+            }
+        }
+
         private static float[] DecodeMp3(Stream mp3)
         {
             using var mpeg = new NLayer.MpegFile(mp3);
-
             var sourceRate = mpeg.SampleRate;
             var sourceChannels = mpeg.Channels;
-            var samples = new List<float>(4096);
-            var buffer = new float[4096];
 
-            int read;
-            while ((read = mpeg.ReadSamples(buffer, 0, buffer.Length)) > 0)
-                samples.AddRange(buffer.AsSpan(0, read));
-
-            var raw = new byte[samples.Count * 4];
-            Buffer.BlockCopy(samples.ToArray(), 0, raw, 0, raw.Length);
-
-            var sourceFormat = WaveFormat.CreateIeeeFloatWaveFormat(sourceRate, sourceChannels);
-            using var ms = new MemoryStream(raw);
-            using var rawStream = new RawSourceWaveStream(ms, sourceFormat);
-            ISampleProvider provider = rawStream.ToSampleProvider();
+            ISampleProvider provider = new MpegSampleProvider(mpeg);
 
             if (sourceRate != SampleRate)
                 provider = new WdlResamplingSampleProvider(provider, SampleRate);

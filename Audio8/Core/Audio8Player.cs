@@ -163,6 +163,11 @@ namespace sblngavnav6.Audio8
 
                 _announcedKey = key;
                 PlayCount = 1;
+                if (!IsRestored(track))
+                {
+                    RestoredTrackId = null;
+                    RestoredAt = null;
+                }
                 return Audio8Announcement.Fresh;
             }
         }
