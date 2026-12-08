@@ -334,7 +334,7 @@ namespace sblngavnav6.Audio8
             if (player is null)
                 return;
 
-            var skip = await _service.SkipAsync(player, index);
+            var skip = await _service.SkipAsync(player, index, _db);
             if (!skip.Ok)
             {
                 var error = index.HasValue

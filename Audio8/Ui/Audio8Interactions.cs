@@ -793,9 +793,9 @@ namespace sblngavnav6.Audio8
             {
                 case "skip":
                     await component.DeferAsync();
-                    var skip = await _service.SkipAsync(player, position: null);
+                    var skip = await _service.SkipAsync(player, position: null, _db);
                     if (!skip.Ok)
-                        await TryFollowupAsync(component, "в очереди больше ничего нет", ephemeral: true);
+                        await TryFollowupAsync(component, player.AutoplayEnabled ? "радио не нашло следующий трек" : "в очереди больше ничего нет", ephemeral: true);
                     return;
 
                 case "queue":

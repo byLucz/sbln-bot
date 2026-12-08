@@ -12,7 +12,7 @@ namespace sblngavnav6.Audio8
 {
     internal static class Audio8Embeds
     {
-        public static List<Embed> Queue(LavalinkTrack currentTrack, TimeSpan current, IReadOnlyList<LavalinkTrack> upcoming)
+        public static List<Embed> Queue(LavalinkTrack currentTrack, TimeSpan current, IReadOnlyList<LavalinkTrack> upcoming, bool autoplayEnabled = false)
         {
             var total = currentTrack?.Duration ?? TimeSpan.Zero;
             var remaining = total > current ? total - current : TimeSpan.Zero;
@@ -34,7 +34,9 @@ namespace sblngavnav6.Audio8
             header.AppendLine();
 
             if (upcoming.Count == 0)
-                return [Audio8Embeds.QueuePage(header + "*больше в очереди ничего нет*")];
+                return [Audio8Embeds.QueuePage(header + (autoplayEnabled
+                    ? "*в очереди пусто - включено 📻 радио, подберу следующий трек*"
+                    : "*больше в очереди ничего нет*"))];
 
             var lines = new List<string> { "📜 **Дальше будет:**" };
             for (var i = 0; i < upcoming.Count; i++)
