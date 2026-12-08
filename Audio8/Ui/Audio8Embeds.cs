@@ -35,7 +35,7 @@ namespace sblngavnav6.Audio8
 
             if (upcoming.Count == 0)
                 return [Audio8Embeds.QueuePage(header + (autoplayEnabled
-                    ? "*в очереди пусто - включено 📻 радио, подберу следующий трек*"
+                    ? "*больше в очереди ничего нет*\n*но дальше играет радио* 📻🔊"
                     : "*больше в очереди ничего нет*"))];
 
             var lines = new List<string> { "📜 **Дальше будет:**" };
