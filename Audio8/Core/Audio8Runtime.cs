@@ -226,7 +226,7 @@ namespace sblngavnav6.Audio8
                 LogSource,
                 $"Войс опустел, отключаюсь g={args.Player.GuildId}");
 
-            await _service.LeaveAsync(args.Player.GuildId, fallbackPlayer: args.Player as Audio8Player).ConfigureAwait(false);
+            await _service.LeaveAsync(args.Player.GuildId, fallbackPlayer: args.Player as Audio8Player, reportSession: true).ConfigureAwait(false);
         }
 
         public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -574,6 +574,8 @@ namespace sblngavnav6.Audio8
         public string FilterPreset { get; set; } = Filters.None;
         public bool Paused { get; set; }
         public ulong NowPlayingMessageId { get; set; }
+        public int SessionTracks { get; set; }
+        public long SessionListenedMs { get; set; }
     }
 
     internal sealed class Audio8LegacyGuild
@@ -749,6 +751,8 @@ namespace sblngavnav6.Audio8
                 .Select(track => track.ToString())
                 .ToList();
 
+            var (sessionTracks, sessionListened) = player.SnapshotSession();
+
             return new Audio8GuildSnapshot
             {
                 GuildId = player.GuildId,
@@ -762,7 +766,9 @@ namespace sblngavnav6.Audio8
                 BassBoostLevel = player.BassBoostLevel,
                 FilterPreset = player.FilterPreset,
                 Paused = player.IsPaused || player.State is Lavalink4NET.Players.PlayerState.Paused,
-                NowPlayingMessageId = player.NowPlayingMessage?.Id ?? 0
+                NowPlayingMessageId = player.NowPlayingMessage?.Id ?? 0,
+                SessionTracks = sessionTracks,
+                SessionListenedMs = (long)sessionListened.TotalMilliseconds
             };
         }
 

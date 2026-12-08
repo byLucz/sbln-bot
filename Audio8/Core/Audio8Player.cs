@@ -25,11 +25,15 @@ namespace sblngavnav6.Audio8
         private readonly SemaphoreSlim _nowPlayingGate = new(1, 1);
         private readonly Lock _announceLock = new();
         private readonly Lock _panelLock = new();
+        private readonly Lock _sessionLock = new();
         private Func<Audio8Player, Task> _onDisposing;
         private volatile TaskCompletionSource<bool> _trackStartAwaiter;
         private string _announcedKey;
         private DateTimeOffset _announcedAt;
         private long _nowPlayingGeneration;
+        private int _sessionTracks;
+        private TimeSpan _sessionListened;
+        private DateTimeOffset? _sessionActiveSince;
 
         public Audio8Player(
             IPlayerProperties<Audio8Player, Audio8PlayerOptions> properties,
@@ -49,6 +53,8 @@ namespace sblngavnav6.Audio8
         public string FilterPreset { get; set; } = Audio8Constants.Filters.None;
 
         public IUserMessage NowPlayingMessage { get; set; }
+
+        public LavalinkTrack NowPlayingTrack { get; set; }
 
         public bool NowPlayingExpanded { get; set; }
 
@@ -73,6 +79,7 @@ namespace sblngavnav6.Audio8
                 var np = NowPlayingMessage;
                 var q = QueueMessage;
                 NowPlayingMessage = null;
+                NowPlayingTrack = null;
                 QueueMessage = null;
                 return (np, q) switch
                 {
@@ -185,14 +192,97 @@ namespace sblngavnav6.Audio8
             }
         }
 
+        internal void RecordSessionTrack()
+        {
+            lock (_sessionLock)
+            {
+                _sessionTracks++;
+                _sessionActiveSince ??= DateTimeOffset.UtcNow;
+            }
+        }
+
+        internal void PauseSessionListening()
+        {
+            lock (_sessionLock)
+            {
+                if (_sessionActiveSince is not { } since)
+                    return;
+
+                var elapsed = DateTimeOffset.UtcNow - since;
+                if (elapsed > TimeSpan.Zero)
+                    _sessionListened += elapsed;
+                _sessionActiveSince = null;
+            }
+        }
+
+        internal void ResumeSessionListening()
+        {
+            lock (_sessionLock)
+            {
+                if (!SilentMode && CurrentTrack is not null)
+                    _sessionActiveSince ??= DateTimeOffset.UtcNow;
+            }
+        }
+
+        internal void RestoreSessionStats(int tracks, long listenedMs)
+        {
+            lock (_sessionLock)
+            {
+                _sessionTracks = Math.Max(0, tracks);
+                _sessionListened = TimeSpan.FromMilliseconds(Math.Max(0, listenedMs));
+                _sessionActiveSince = null;
+            }
+        }
+
+        internal (int Tracks, TimeSpan Listened) SnapshotSession()
+        {
+            lock (_sessionLock)
+            {
+                var total = _sessionListened;
+                if (_sessionActiveSince is { } since)
+                {
+                    var elapsed = DateTimeOffset.UtcNow - since;
+                    if (elapsed > TimeSpan.Zero)
+                        total += elapsed;
+                }
+
+                return (_sessionTracks, total);
+            }
+        }
+
+        public override async ValueTask PauseAsync(CancellationToken cancellationToken = default)
+        {
+            await base.PauseAsync(cancellationToken).ConfigureAwait(false);
+            PauseSessionListening();
+        }
+
+        public override async ValueTask ResumeAsync(CancellationToken cancellationToken = default)
+        {
+            await base.ResumeAsync(cancellationToken).ConfigureAwait(false);
+            ResumeSessionListening();
+        }
+
+        public override async ValueTask StopAsync(CancellationToken cancellationToken = default)
+        {
+            PauseSessionListening();
+            await base.StopAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         protected override ValueTask NotifyTrackStartedAsync(ITrackQueueItem track, CancellationToken cancellationToken = default)
         {
             Interlocked.Exchange(ref _trackStartAwaiter, null)?.TrySetResult(true);
             return base.NotifyTrackStartedAsync(track, cancellationToken);
         }
 
+        protected override ValueTask NotifyTrackEndedAsync(ITrackQueueItem queueItem, Lavalink4NET.Protocol.Payloads.Events.TrackEndReason endReason, CancellationToken cancellationToken = default)
+        {
+            PauseSessionListening();
+            return base.NotifyTrackEndedAsync(queueItem, endReason, cancellationToken);
+        }
+
         protected override async ValueTask DisposeAsyncCore()
         {
+            PauseSessionListening();
             CancelTrackStartWait();
             var cleanup = Interlocked.Exchange(ref _onDisposing, null)?.Invoke(this) ?? Task.CompletedTask;
             await base.DisposeAsyncCore().ConfigureAwait(false);

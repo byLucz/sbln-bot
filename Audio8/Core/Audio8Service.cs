@@ -328,14 +328,26 @@ namespace sblngavnav6.Audio8
         public async Task LeaveAsync(
             ulong guildId,
             CancellationToken cancellationToken = default,
-            Audio8Player fallbackPlayer = null)
+            Audio8Player fallbackPlayer = null,
+            bool reportSession = false)
         {
+            ITextChannel summaryChannel = null;
+            (int Tracks, TimeSpan Listened) session = default;
+
             var gate = GuildGate(guildId);
             await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 var player = GetPlayer(guildId) ?? fallbackPlayer;
                 if (player is null) return;
+
+                if (reportSession)
+                {
+                    player.PauseSessionListening();
+                    session = player.SnapshotSession();
+                    if (session.Tracks > 0)
+                        summaryChannel = ResolveTextChannel(player);
+                }
 
                 _voluntaryLeaves[guildId] = DateTimeOffset.UtcNow;
                 _states.DropGuild(guildId);
@@ -347,6 +359,16 @@ namespace sblngavnav6.Audio8
             finally
             {
                 gate.Release();
+            }
+
+            if (summaryChannel is not null)
+            {
+                try
+                {
+                    await SendAsync(summaryChannel, await Audio8Embeds.SessionEnded(session.Tracks, session.Listened).ConfigureAwait(false))
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is HttpException or TimeoutException) { }
             }
         }
 
@@ -506,6 +528,21 @@ namespace sblngavnav6.Audio8
 
         private static bool Matches(LavalinkTrack track, string identifier) =>
             string.Equals(track.Identifier, identifier, StringComparison.OrdinalIgnoreCase);
+
+        public Task<(bool Enabled, bool Replayed)> ToggleRepeatAsync(Audio8Player player, CancellationToken cancellationToken = default)
+        {
+            return player.LockedAsync(async () =>
+            {
+                var enabled = player.ToggleRepeat();
+                if (enabled && player.CurrentTrack is null && player.NowPlayingTrack is { } lastTrack)
+                {
+                    await player.PlayAsync(lastTrack, enqueue: false, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    return (true, true);
+                }
+
+                return (enabled, false);
+            }, cancellationToken);
+        }
 
         public Task<Audio8Skip> SkipAsync(Audio8Player player, int? position, CancellationToken cancellationToken = default)
         {
@@ -1260,6 +1297,7 @@ namespace sblngavnav6.Audio8
                 }
 
                 player.NowPlayingMessage = created;
+                player.NowPlayingTrack = activeTrack;
                 player.MarkAnnounced(activeTrack);
                 _ = ClearMessageControlsAsync(previous);
                 sent = true;
@@ -1348,6 +1386,7 @@ namespace sblngavnav6.Audio8
                             {
                                 await ModifyAsync(existing, embed, controls).ConfigureAwait(false);
                                 player.NowPlayingMessage = existing;
+                                player.NowPlayingTrack = activeTrack;
                                 player.MarkAnnounced(activeTrack);
                                 revived = true;
                             }
@@ -1374,6 +1413,7 @@ namespace sblngavnav6.Audio8
                 return false;
 
             var player = await JoinAsync(voiceChannel, snapshot.TextChannelId, cancellationToken).ConfigureAwait(false);
+            player.RestoreSessionStats(snapshot.SessionTracks, snapshot.SessionListenedMs);
             player.SilentMode = true;
             LavalinkTrack restoredTrack = null;
 
@@ -1452,6 +1492,8 @@ namespace sblngavnav6.Audio8
                 if (restoredTrack is not null)
                     player.MarkAnnounced(restoredTrack);
                 player.SilentMode = false;
+                if (restoredTrack is not null && !snapshot.Paused)
+                    player.ResumeSessionListening();
             }
 
             if (restoredTrack is not null && ResolveTextChannel(player) is { } textChannel)
