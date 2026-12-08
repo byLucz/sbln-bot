@@ -28,14 +28,6 @@ namespace sblngavnav6.Audio8
             _ => "YouTube"
         };
 
-        public static string TryParsePrefix(string input) => input?.Trim().ToLowerInvariant() switch
-        {
-            "ютуб" or "ют" or "yt" or "youtube" => Prefixes.YouTube,
-            "спотик" or "спотифай" or "споти" or "sp" or "spotify" => Prefixes.Spotify,
-            "склауд" or "саундклауд" or "ск" or "sc" or "soundcloud" => Prefixes.SoundCloud,
-            _ => null
-        };
-
         public static bool HasKnownPrefix(string query) =>
             query.StartsWith(Prefixes.YouTube, StringComparison.OrdinalIgnoreCase) ||
             query.StartsWith(Prefixes.SoundCloud, StringComparison.OrdinalIgnoreCase) ||

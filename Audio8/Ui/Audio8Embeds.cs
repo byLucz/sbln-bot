@@ -461,6 +461,20 @@ namespace sblngavnav6.Audio8
                 Footer = $"powered by {EmbedHandler.AudioEngine}"
             });
 
+        public static Embed Config(string searchPrefix, bool buttonLabels, bool voiceStatus) =>
+            EmbedHandler.Build(new EmbedSpec
+            {
+                Title = $"{EmbedHandler.MusicFooter}, настройки",
+                Color = Color.Purple,
+                Fields =
+                [
+                    new("🔎 Источник", Audio8Query.DisplayName(searchPrefix), true),
+                    new("🏷️ Подписи кнопок", buttonLabels ? "текст + иконки" : "только иконки", true),
+                    new("🔊 Статус войса", voiceStatus ? "вкл" : "выкл", true)
+                ],
+                Footer = $"powered by {EmbedHandler.AudioEngine}"
+            });
+
         public static Task<Embed> GuildStats(
             string guildName,
             string periodLabel,

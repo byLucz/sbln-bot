@@ -302,28 +302,19 @@ namespace sblngavnav6.Audio8
             await _service.LeaveAsync(Context.Guild.Id, reportSession: true);
         }
 
-        [Command("источник")]
-        [Alias("сорс", "деф")]
-        public async Task DefaultSourceAsync([Remainder] string source = null)
+        [Command("музкфг")]
+        [Alias("мкфг", "музнастройки")]
+        public async Task MusicConfigAsync()
         {
-            if (string.IsNullOrWhiteSpace(source))
-            {
-                var current = Audio8Query.DisplayName(_service.GetSearchPrefix(Context.Guild.Id));
-                await ReplyAsync(embed: await Audio8Embeds.Accent("источник",
-                    $"дефолтный источник для `x и`: **{current}**\nсменить: `x источник ютуб / спотик / склауд`"));
-                return;
-            }
+            var guildId = Context.Guild.Id;
+            var prefix = _service.GetSearchPrefix(guildId);
+            var labels = _service.GetButtonLabels(guildId);
+            var voiceStatus = _service.GetVoiceStatus(guildId);
 
-            var prefix = Audio8Query.TryParsePrefix(source);
-            if (prefix is null)
-            {
-                await ReplyAsync(embed: await Audio8Embeds.Error("источник", "не знаю такой. доступно: **ютуб** / **спотик** / **склауд**"));
-                return;
-            }
-
-            _service.SetSearchPrefix(Context.Guild.Id, prefix);
-            await ReplyAsync(embed: await Audio8Embeds.Accent("источник",
-                $"🎚️ Дефолтный источник для `x и` теперь: **{Audio8Query.DisplayName(prefix)}**"));
+            await _service.SendWithControlsAsync(
+                Context.Channel,
+                Audio8Embeds.Config(prefix, labels, voiceStatus),
+                Audio8Controls.Config(prefix, labels, voiceStatus));
         }
 
         [Command("скип")]
@@ -438,6 +429,7 @@ namespace sblngavnav6.Audio8
             }
 
             _ = _service.SaveSnapshotNowAsync();
+            _ = _service.SyncVoiceStatusAsync(player);
             var label = TrackLabel(track.Author, track.Title, track.Uri?.ToString());
             await ReplyAsync(embed: await Audio8Embeds.Info(tag,
                 pause ? $"Поставил на паузу: {label} ⏸️" : $"Продолжаю: {label} ▶️"));
@@ -445,33 +437,8 @@ namespace sblngavnav6.Audio8
 
         [Command("плеер")]
         [Alias("сейчас")]
-        public async Task PlayerPanelAsync([Remainder] string option = null)
+        public async Task PlayerPanelAsync()
         {
-            if (!string.IsNullOrWhiteSpace(option))
-            {
-                var normalized = option.Trim().ToLowerInvariant();
-                if (normalized is not ("подсказки" or "кнопки"))
-                {
-                    await ReplyAsync(embed: await Audio8Embeds.Error("плеер", "неизвестный параметр, попробуй `плеер подсказки`"));
-                    return;
-                }
-
-                var enabled = _service.ToggleButtonLabels(Context.Guild.Id);
-                _ = _service.SaveSnapshotNowAsync();
-
-                await ReplyAsync(embed: await Audio8Embeds.Accent("плеер",
-                    $"🎚️ Подписи кнопок плеера теперь: **{(enabled ? "включены" : "выключены")}**"));
-
-                var current = _service.GetPlayer(Context.Guild.Id);
-                if (current?.CurrentTrack is not null
-                    && Context.Channel is ITextChannel panelChannel
-                    && Audio8Service.IsInSameVoice(Context.User, current))
-                {
-                    await _service.SendNowPlayingAsync(current, panelChannel);
-                }
-                return;
-            }
-
             var player = await RequirePlayerAsync();
             if (player is null)
                 return;

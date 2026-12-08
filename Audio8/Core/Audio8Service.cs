@@ -41,6 +41,8 @@ namespace sblngavnav6.Audio8
         private readonly Audio8Persistence _persistence;
         private readonly ConcurrentDictionary<ulong, string> _searchPrefixes = new();
         private readonly ConcurrentDictionary<ulong, bool> _buttonLabels = new();
+        private readonly ConcurrentDictionary<ulong, bool> _voiceStatusEnabled = new();
+        private readonly ConcurrentDictionary<ulong, (ulong ChannelId, string Status)> _voiceStatuses = new();
         private readonly ConcurrentDictionary<ulong, List<Audio8RecentPlaylist>> _recentPlaylists = new();
         private readonly ConcurrentDictionary<ulong, DateTimeOffset> _voluntaryLeaves = new();
         private readonly ConcurrentDictionary<ulong, int> _ghostTicks = new();
@@ -108,6 +110,80 @@ namespace sblngavnav6.Audio8
 
         public bool ToggleButtonLabels(ulong guildId) =>
             _buttonLabels.AddOrUpdate(guildId, false, static (_, current) => !current);
+
+        public bool GetVoiceStatus(ulong guildId) =>
+            !_voiceStatusEnabled.TryGetValue(guildId, out var enabled) || enabled;
+
+        public bool ToggleVoiceStatus(ulong guildId) =>
+            _voiceStatusEnabled.AddOrUpdate(guildId, false, static (_, current) => !current);
+
+        public async Task SyncVoiceStatusAsync(Audio8Player player, LavalinkTrack overrideTrack = null)
+        {
+            if (player is null || player.SilentMode || player.State is PlayerState.Destroyed)
+                return;
+
+            if (!GetVoiceStatus(player.GuildId))
+            {
+                await ClearVoiceStatusAsync(player.GuildId).ConfigureAwait(false);
+                return;
+            }
+
+            var track = overrideTrack ?? player.CurrentTrack;
+            if (track is null)
+            {
+                await ClearVoiceStatusAsync(player.GuildId).ConfigureAwait(false);
+                return;
+            }
+
+            var channel = _client.GetGuild(player.GuildId)?.GetVoiceChannel(player.VoiceChannelId);
+            if (channel is null)
+                return;
+
+            var paused = player.IsPaused || player.State is PlayerState.Paused;
+            var status = FormatVoiceStatus(track, paused);
+
+            if (_voiceStatuses.TryGetValue(player.GuildId, out var prev)
+                && prev.ChannelId == channel.Id
+                && prev.Status == status)
+                return;
+
+            try
+            {
+                await channel.SetStatusAsync(status).ConfigureAwait(false);
+                _voiceStatuses[player.GuildId] = (channel.Id, status);
+            }
+            catch (Exception ex) when (ex is HttpException or TimeoutException or OperationCanceledException) { }
+        }
+
+        public async Task ClearVoiceStatusAsync(ulong guildId)
+        {
+            if (!_voiceStatuses.TryRemove(guildId, out var prev) || string.IsNullOrEmpty(prev.Status))
+                return;
+
+            var channel = _client.GetGuild(guildId)?.GetVoiceChannel(prev.ChannelId);
+            if (channel is null)
+                return;
+
+            try { await channel.SetStatusAsync(string.Empty).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is HttpException or TimeoutException or OperationCanceledException) { }
+        }
+
+        private static string FormatVoiceStatus(LavalinkTrack track, bool paused)
+        {
+            var icon = paused ? "⏸️" : "🎵";
+            var title = CollapseSpaces(track.Title ?? "трек");
+            var author = CollapseSpaces(track.Author ?? "");
+            if (author.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase))
+                author = author[..^8].Trim();
+
+            var hideAuthor = string.IsNullOrWhiteSpace(author)
+                || author.Equals("unknown", StringComparison.OrdinalIgnoreCase)
+                || author.Equals("unknown artist", StringComparison.OrdinalIgnoreCase)
+                || title.Contains(author, StringComparison.OrdinalIgnoreCase);
+
+            var text = hideAuthor ? title : $"{author} - {title}";
+            return $"{icon} {Truncate(text, 90)}";
+        }
 
         public bool IsVoteRunning(ulong guildId) => _states.IsVoteRunning(guildId);
 
@@ -185,6 +261,8 @@ namespace sblngavnav6.Audio8
                     {
                         PruneLeftGuilds(_searchPrefixes);
                         PruneLeftGuilds(_buttonLabels);
+                        PruneLeftGuilds(_voiceStatusEnabled);
+                        PruneLeftGuilds(_voiceStatuses);
                         PruneLeftGuilds(_recentPlaylists);
                     }
                 }
@@ -287,6 +365,7 @@ namespace sblngavnav6.Audio8
             _states.DropGuild(player.GuildId);
             _ghostTicks.TryRemove(player.GuildId, out _);
             var panels = player.DetachPanels();
+            _ = ClearVoiceStatusAsync(player.GuildId);
             return panels.Length == 0 ? Task.CompletedTask : ClearMessageControlsAsync(CancellationToken.None, panels);
         }
 
@@ -394,6 +473,7 @@ namespace sblngavnav6.Audio8
             }
 
             await ClearMessageControlsAsync(cancellationToken, panels).ConfigureAwait(false);
+            await ClearVoiceStatusAsync(player.GuildId).ConfigureAwait(false);
             return ok;
         }
 
@@ -1008,6 +1088,7 @@ namespace sblngavnav6.Audio8
             }, cancellationToken).ConfigureAwait(false);
 
             _ = ClearMessageControlsAsync(panels);
+            _ = ClearVoiceStatusAsync(player.GuildId);
         }
 
         public async Task SendQueueAsync(Audio8Player player, ITextChannel channel, CancellationToken cancellationToken = default)
@@ -1387,6 +1468,7 @@ namespace sblngavnav6.Audio8
                     _searchPrefixes[entry.GuildId] = entry.SearchPrefix;
 
                 _buttonLabels[entry.GuildId] = entry.ButtonLabels;
+                _voiceStatusEnabled[entry.GuildId] = entry.VoiceStatus;
 
                 if (entry.RecentPlaylists is not { Count: > 0 })
                     continue;
@@ -1405,6 +1487,7 @@ namespace sblngavnav6.Audio8
         {
             var guildIds = _searchPrefixes.Keys
                 .Concat(_buttonLabels.Keys)
+                .Concat(_voiceStatusEnabled.Keys)
                 .Concat(_recentPlaylists.Keys)
                 .Distinct();
             var settings = new List<Audio8GuildSettings>();
@@ -1413,9 +1496,10 @@ namespace sblngavnav6.Audio8
             {
                 var prefix = GetSearchPrefix(guildId);
                 var buttonLabels = GetButtonLabels(guildId);
+                var voiceStatus = GetVoiceStatus(guildId);
                 var recent = GetRecentPlaylists(guildId);
 
-                if (prefix == Prefixes.YouTube && buttonLabels && recent.Count == 0)
+                if (prefix == Prefixes.YouTube && buttonLabels && voiceStatus && recent.Count == 0)
                     continue;
 
                 settings.Add(new Audio8GuildSettings
@@ -1423,6 +1507,7 @@ namespace sblngavnav6.Audio8
                     GuildId = guildId,
                     SearchPrefix = prefix,
                     ButtonLabels = buttonLabels,
+                    VoiceStatus = voiceStatus,
                     RecentPlaylists = recent.ToList()
                 });
             }
@@ -1716,6 +1801,9 @@ namespace sblngavnav6.Audio8
 
             if (restoredTrack is not null && ResolveTextChannel(player) is { } textChannel)
                 await RestoreNowPlayingPanelAsync(player, textChannel, snapshot.NowPlayingMessageId, cancellationToken).ConfigureAwait(false);
+
+            if (restoredTrack is not null)
+                _ = SyncVoiceStatusAsync(player, restoredTrack);
 
             return true;
         }

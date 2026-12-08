@@ -557,6 +557,7 @@ namespace sblngavnav6.Audio8
         public ulong GuildId { get; set; }
         public string SearchPrefix { get; set; } = Prefixes.YouTube;
         public bool ButtonLabels { get; set; } = true;
+        public bool VoiceStatus { get; set; } = true;
         public List<Audio8RecentPlaylist> RecentPlaylists { get; set; } = [];
     }
 
@@ -717,6 +718,7 @@ namespace sblngavnav6.Audio8
                 hash.Add(guild.GuildId);
                 hash.Add(guild.SearchPrefix);
                 hash.Add(guild.ButtonLabels);
+                hash.Add(guild.VoiceStatus);
 
                 foreach (var recent in guild.RecentPlaylists)
                     hash.Add(recent.Url);

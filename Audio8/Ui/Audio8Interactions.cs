@@ -308,6 +308,30 @@ namespace sblngavnav6.Audio8
         public static Action<ComponentBuilder, int> QueuePick() => (builder, _) =>
             builder.WithButton(Labels.QueuePick, Controls.QueuePick, ButtonStyle.Secondary, new Emoji("🎯"), row: 1);
 
+        public static Action<ComponentBuilder, int> Config(string searchPrefix, bool buttonLabels, bool voiceStatus) => (builder, _) =>
+        {
+            var sourceMenu = new SelectMenuBuilder()
+                .WithCustomId($"{Controls.Config}:source")
+                .WithPlaceholder("Источник поиска по умолчанию")
+                .WithOptions(Audio8Query.Fallbacks
+                    .Select(s => new SelectMenuOptionBuilder(s.Name, s.Prefix, isDefault: s.Prefix == searchPrefix))
+                    .ToList());
+
+            builder.WithSelectMenu(sourceMenu, row: 0);
+            builder.WithButton(
+                "Подписи кнопок",
+                $"{Controls.Config}:labels",
+                buttonLabels ? ButtonStyle.Success : ButtonStyle.Secondary,
+                new Emoji("🏷️"),
+                row: 1);
+            builder.WithButton(
+                "Статус войса",
+                $"{Controls.Config}:vstatus",
+                voiceStatus ? ButtonStyle.Success : ButtonStyle.Secondary,
+                new Emoji("🔊"),
+                row: 1);
+        };
+
         private static Action<ComponentBuilder, int> Numbered(string prefix, int count) => (builder, _) =>
         {
             for (var index = 0; index < count; index++)
@@ -395,6 +419,7 @@ namespace sblngavnav6.Audio8
             _service.RecordTrackStarted();
             player.RecordSessionTrack();
             player.MarkPlayedInSession(args.Track);
+            _ = _service.SyncVoiceStatusAsync(player, args.Track);
             _db.EnqueuePlay(player.GuildId, args.Track, _service.GetVoiceListenerIds(player.GuildId));
 
             var channel = _service.ResolveTextChannel(player);
@@ -454,7 +479,6 @@ namespace sblngavnav6.Audio8
         {
             if (args.Reason is not Lavalink4NET.Protocol.Payloads.Events.TrackEndReason.Finished
                 || args.Player is not Audio8Player player
-                || !player.AutoplayEnabled
                 || player.RepeatEnabled
                 || player.SilentMode
                 || player.State is PlayerState.Destroyed
@@ -463,8 +487,20 @@ namespace sblngavnav6.Audio8
                 || !_service.IsBotInVoice(player.GuildId))
                 return Task.CompletedTask;
 
-            _ = _service.TryPlayRadioNextAsync(player, args.Track, _db);
+            if (!player.AutoplayEnabled)
+            {
+                _ = _service.ClearVoiceStatusAsync(player.GuildId);
+                return Task.CompletedTask;
+            }
+
+            _ = HandleAutoplayOrClearStatusAsync(player, args.Track);
             return Task.CompletedTask;
+        }
+
+        private async Task HandleAutoplayOrClearStatusAsync(Audio8Player player, LavalinkTrack seed)
+        {
+            if (!await _service.TryPlayRadioNextAsync(player, seed, _db).ConfigureAwait(false))
+                await _service.ClearVoiceStatusAsync(player.GuildId).ConfigureAwait(false);
         }
 
         private Task OnTrackExceptionAsync(object sender, TrackExceptionEventArgs args)
@@ -822,7 +858,12 @@ namespace sblngavnav6.Audio8
                         await (player.IsPaused || player.State is PlayerState.Paused ? player.ResumeAsync() : player.PauseAsync()).ConfigureAwait(false);
                         return true;
                     });
-                    if (toggled) { _ = _service.SaveSnapshotNowAsync(); await RepaintNowPlayingAsync(component, player); }
+                    if (toggled)
+                    {
+                        _ = _service.SaveSnapshotNowAsync();
+                        _ = _service.SyncVoiceStatusAsync(player);
+                        await RepaintNowPlayingAsync(component, player);
+                    }
                     return;
 
                 case "menu":
@@ -1380,6 +1421,68 @@ namespace sblngavnav6.Audio8
                 }).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is HttpException or TimeoutException) { }
+        }
+
+        [ComponentInteraction($"{Controls.Config}:source")]
+        public async Task ConfigSourceAsync(string[] selected)
+        {
+            if (Context.Interaction is not SocketMessageComponent component || selected is not { Length: > 0 })
+                return;
+
+            var prefix = selected[0];
+            if (!Audio8Query.Fallbacks.Any(s => s.Prefix == prefix))
+            {
+                await component.DeferAsync();
+                return;
+            }
+
+            await component.DeferAsync();
+            _service.SetSearchPrefix(Context.Guild.Id, prefix);
+            _ = _service.SaveSnapshotNowAsync();
+            await RepaintConfigAsync(component, Context.Guild.Id);
+        }
+
+        [ComponentInteraction($"{Controls.Config}:labels")]
+        public async Task ConfigLabelsAsync()
+        {
+            if (Context.Interaction is not SocketMessageComponent component)
+                return;
+
+            await component.DeferAsync();
+            _service.ToggleButtonLabels(Context.Guild.Id);
+            _ = _service.SaveSnapshotNowAsync();
+            await RepaintConfigAsync(component, Context.Guild.Id);
+
+            if (_service.GetPlayer(Context.Guild.Id) is { } player)
+                await RefreshNowPlayingAsync(player);
+        }
+
+        [ComponentInteraction($"{Controls.Config}:vstatus")]
+        public async Task ConfigVoiceStatusAsync()
+        {
+            if (Context.Interaction is not SocketMessageComponent component)
+                return;
+
+            await component.DeferAsync();
+            var enabled = _service.ToggleVoiceStatus(Context.Guild.Id);
+            _ = _service.SaveSnapshotNowAsync();
+
+            if (enabled && _service.GetPlayer(Context.Guild.Id) is { } player)
+                _ = _service.SyncVoiceStatusAsync(player);
+            else
+                _ = _service.ClearVoiceStatusAsync(Context.Guild.Id);
+
+            await RepaintConfigAsync(component, Context.Guild.Id);
+        }
+
+        private Task RepaintConfigAsync(SocketMessageComponent component, ulong guildId)
+        {
+            var prefix = _service.GetSearchPrefix(guildId);
+            var labels = _service.GetButtonLabels(guildId);
+            var voiceStatus = _service.GetVoiceStatus(guildId);
+            var embed = Audio8Embeds.Config(prefix, labels, voiceStatus);
+            var controls = _service.BuildControls(Audio8Controls.Config(prefix, labels, voiceStatus));
+            return TryModifyOriginalAsync(component, embed, controls);
         }
 
         [ComponentInteraction(Controls.QueuePick)]
