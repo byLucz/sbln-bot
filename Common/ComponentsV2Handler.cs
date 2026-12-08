@@ -18,6 +18,18 @@ namespace sblngavnav6.Common
         public static V2CardBuilder MusicCard(Color? accentColor = null) =>
             new(accentColor ?? Color.Purple);
 
+        public static V2MessageBuilder Message() => new();
+
+        public static string Bar(double ratio, int width = 10)
+        {
+            if (width <= 0)
+                return string.Empty;
+
+            var clamped = double.IsNaN(ratio) || double.IsInfinity(ratio) ? 0 : Math.Clamp(ratio, 0, 1);
+            var filled = (int)Math.Round(clamped * width);
+            return new string('█', filled) + new string('░', width - filled);
+        }
+
         public static Task<IUserMessage> SendAsync(
             IMessageChannel channel,
             MessageComponent components,
@@ -101,16 +113,51 @@ namespace sblngavnav6.Common
         }
     }
 
+    internal sealed class V2Budget
+    {
+        public int RemainingText { get; set; } = ComponentsV2Handler.MaxTotalText;
+        public int ComponentCount { get; set; }
+
+        public bool CanAdd(int count) =>
+            ComponentCount + count <= ComponentsV2Handler.MaxComponents;
+    }
+
+    public sealed class V2MessageBuilder
+    {
+        private readonly ComponentBuilderV2 _root = new();
+        private readonly V2Budget _budget = new();
+
+        public V2MessageBuilder Container(Color accentColor, Action<V2CardBuilder> configure)
+        {
+            if (configure is null || !_budget.CanAdd(1))
+                return this;
+
+            var card = new V2CardBuilder(accentColor, _budget);
+            configure(card);
+            if (card.HasContent)
+                _root.AddComponent(card.Container);
+            return this;
+        }
+
+        public MessageComponent Build() => _root.Build();
+    }
+
     public sealed class V2CardBuilder
     {
         private readonly ContainerBuilder _container = new();
-        private int _remainingText = ComponentsV2Handler.MaxTotalText;
-        private int _componentCount = 1; // Container counts as 1 component
+        private readonly V2Budget _budget;
+        private bool _hasContent;
 
-        internal V2CardBuilder(Color accentColor)
+        internal V2CardBuilder(Color accentColor, V2Budget budget = null)
         {
+            _budget = budget ?? new V2Budget();
+            _budget.ComponentCount++;
             _container.WithAccentColor(accentColor);
         }
+
+        internal ContainerBuilder Container => _container;
+
+        internal bool HasContent => _hasContent;
 
         public V2CardBuilder Accent(Color? color)
         {
@@ -120,15 +167,16 @@ namespace sblngavnav6.Common
 
         public V2CardBuilder Text(string content)
         {
-            if (string.IsNullOrWhiteSpace(content) || !CanAddComponents(1) || _remainingText <= 0)
+            if (string.IsNullOrWhiteSpace(content) || !_budget.CanAdd(1) || _budget.RemainingText <= 0)
                 return this;
 
-            var fitted = ComponentsV2Handler.Fit(content.TrimEnd(), _remainingText);
+            var fitted = ComponentsV2Handler.Fit(content.TrimEnd(), _budget.RemainingText);
             if (string.IsNullOrEmpty(fitted))
                 return this;
 
-            _remainingText -= fitted.Length;
-            _componentCount++;
+            _budget.RemainingText -= fitted.Length;
+            _budget.ComponentCount++;
+            _hasContent = true;
             _container.AddComponent(new TextDisplayBuilder(fitted));
             return this;
         }
@@ -180,7 +228,7 @@ namespace sblngavnav6.Common
                 .Take(ComponentsV2Handler.MaxSectionTexts)
                 .ToList();
 
-            if (usable.Count == 0 || !CanAddComponents(2 + usable.Count) || _remainingText <= 0)
+            if (usable.Count == 0 || !_budget.CanAdd(2 + usable.Count) || _budget.RemainingText <= 0)
                 return this;
 
             var section = new SectionBuilder().WithAccessory(accessory);
@@ -188,14 +236,14 @@ namespace sblngavnav6.Common
 
             foreach (var raw in usable)
             {
-                if (_remainingText <= 0)
+                if (_budget.RemainingText <= 0)
                     break;
 
-                var fitted = ComponentsV2Handler.Fit(raw.TrimEnd(), _remainingText);
+                var fitted = ComponentsV2Handler.Fit(raw.TrimEnd(), _budget.RemainingText);
                 if (string.IsNullOrEmpty(fitted))
                     break;
 
-                _remainingText -= fitted.Length;
+                _budget.RemainingText -= fitted.Length;
                 section.AddComponent(new TextDisplayBuilder(fitted));
                 added++;
             }
@@ -203,34 +251,37 @@ namespace sblngavnav6.Common
             if (added == 0)
                 return this;
 
-            _componentCount += 2 + added;
+            _budget.ComponentCount += 2 + added;
+            _hasContent = true;
             _container.AddComponent(section);
             return this;
         }
 
         public V2CardBuilder Divider(SeparatorSpacingSize spacing = SeparatorSpacingSize.Small)
         {
-            if (!CanAddComponents(1))
+            if (!_budget.CanAdd(1))
                 return this;
 
-            _componentCount++;
+            _budget.ComponentCount++;
+            _hasContent = true;
             _container.AddComponent(new SeparatorBuilder(isDivider: true, spacing: spacing));
             return this;
         }
 
         public V2CardBuilder Spacer(SeparatorSpacingSize spacing = SeparatorSpacingSize.Small)
         {
-            if (!CanAddComponents(1))
+            if (!_budget.CanAdd(1))
                 return this;
 
-            _componentCount++;
+            _budget.ComponentCount++;
+            _hasContent = true;
             _container.AddComponent(new SeparatorBuilder(isDivider: false, spacing: spacing));
             return this;
         }
 
         public V2CardBuilder Media(params string[] urls)
         {
-            if (urls is null || urls.Length == 0 || !CanAddComponents(1))
+            if (urls is null || urls.Length == 0 || !_budget.CanAdd(1))
                 return this;
 
             var valid = urls
@@ -246,7 +297,8 @@ namespace sblngavnav6.Common
             foreach (var url in valid)
                 gallery.AddItem(url);
 
-            _componentCount++;
+            _budget.ComponentCount++;
+            _hasContent = true;
             _container.AddComponent(gallery);
             return this;
         }
@@ -260,10 +312,11 @@ namespace sblngavnav6.Common
             configure(row);
 
             var children = row.Components?.Count ?? 0;
-            if (children == 0 || !CanAddComponents(1 + children))
+            if (children == 0 || !_budget.CanAdd(1 + children))
                 return this;
 
-            _componentCount += 1 + children;
+            _budget.ComponentCount += 1 + children;
+            _hasContent = true;
             _container.AddComponent(row);
             return this;
         }
@@ -280,8 +333,5 @@ namespace sblngavnav6.Common
             new ComponentBuilderV2()
                 .AddComponent(_container)
                 .Build();
-
-        private bool CanAddComponents(int count) =>
-            _componentCount + count <= ComponentsV2Handler.MaxComponents;
     }
 }
