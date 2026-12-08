@@ -263,6 +263,78 @@ namespace sblngavnav6.Common
                     System.Text.RegularExpressions.RegexOptions.Compiled,
                     TimeSpan.FromMilliseconds(100));
 
+            private static readonly System.Collections.Frozen.FrozenSet<string> TrackNoiseWords =
+                System.Collections.Frozen.FrozenSet.ToFrozenSet(
+                    [
+                        "official", "music", "video", "audio", "lyric", "lyrics", "visualizer", "visualiser",
+                        "hd", "hq", "4k", "uhd", "mv", "m/v", "clip", "full",
+                        "клип", "видео", "премьера", "клипа", "трека", "официальный", "официальное"
+                    ],
+                    StringComparer.OrdinalIgnoreCase);
+
+            public static string CleanTrackTitle(string? title)
+            {
+                if (!HasVisible(title))
+                    return "";
+
+                var src = CollapseSpaces(title);
+                if (src.Length > 500)
+                    return src;
+
+                var sb = new System.Text.StringBuilder(src.Length);
+                for (var i = 0; i < src.Length; i++)
+                {
+                    var close = src[i] switch { '(' => ')', '[' => ']', '【' => '】', _ => '\0' };
+                    if (close != '\0')
+                    {
+                        var end = src.IndexOf(close, i + 1);
+                        if (end > i && IsNoiseTag(src.AsSpan(i + 1, end - i - 1)))
+                        {
+                            i = end;
+                            continue;
+                        }
+                    }
+
+                    if (src[i] == '|' && IsNoiseTag(src.AsSpan(i + 1)))
+                        break;
+
+                    sb.Append(src[i]);
+                }
+
+                var cleaned = CollapseSpaces(sb.ToString()).Trim(' ', '-', '|');
+                return HasVisible(cleaned) ? cleaned : src;
+
+                static bool IsNoiseTag(ReadOnlySpan<char> tag)
+                {
+                    var lookup = TrackNoiseWords.GetAlternateLookup<ReadOnlySpan<char>>();
+                    var words = 0;
+
+                    while (!tag.IsEmpty)
+                    {
+                        var start = 0;
+                        while (start < tag.Length && IsNoiseSep(tag[start]))
+                            start++;
+                        tag = tag[start..];
+                        if (tag.IsEmpty)
+                            break;
+
+                        var len = 0;
+                        while (len < tag.Length && !IsNoiseSep(tag[len]))
+                            len++;
+
+                        if (!lookup.Contains(tag[..len]))
+                            return false;
+
+                        words++;
+                        tag = tag[len..];
+                    }
+
+                    return words > 0;
+                }
+
+                static bool IsNoiseSep(char ch) => char.IsWhiteSpace(ch) || ch is '-' or '|' or ',';
+            }
+
             public static string TrackLabel(string? author, string? title, string? url, int maxAuthor = 0, int maxTitle = 0)
             {
                 var a = HasVisible(author) ? CollapseSpaces(author) : null;
@@ -271,7 +343,7 @@ namespace sblngavnav6.Common
                 if (!HasVisible(a) || a.Equals("unknown", StringComparison.OrdinalIgnoreCase) || a.Equals("unknown artist", StringComparison.OrdinalIgnoreCase))
                     a = null;
 
-                var t = HasVisible(title) ? CollapseSpaces(title) : null;
+                var t = HasVisible(title) ? CleanTrackTitle(title) : null;
 
                 if (a is not null && t is not null && t.Length <= 500)
                 {
