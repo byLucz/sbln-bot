@@ -569,6 +569,7 @@ namespace sblngavnav6.Audio8
         public long PositionMs { get; set; }
         public List<string> Queue { get; set; } = [];
         public TrackRepeatMode RepeatMode { get; set; }
+        public bool Autoplay { get; set; }
         public float Volume { get; set; } = 1f;
         public int BassBoostLevel { get; set; } = Limits.MinBassBoost;
         public string FilterPreset { get; set; } = Filters.None;
@@ -728,6 +729,7 @@ namespace sblngavnav6.Audio8
                 hash.Add(player.TextChannelId);
                 hash.Add(player.CurrentTrack);
                 hash.Add(player.RepeatMode);
+                hash.Add(player.Autoplay);
                 hash.Add(player.Volume);
                 hash.Add(player.BassBoostLevel);
                 hash.Add(player.FilterPreset);
@@ -762,6 +764,7 @@ namespace sblngavnav6.Audio8
                 PositionMs = (long)(player.Position?.Position.TotalMilliseconds ?? 0),
                 Queue = queue,
                 RepeatMode = player.RepeatMode,
+                Autoplay = player.AutoplayEnabled,
                 Volume = player.Volume,
                 BassBoostLevel = player.BassBoostLevel,
                 FilterPreset = player.FilterPreset,

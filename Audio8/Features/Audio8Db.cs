@@ -7,6 +7,8 @@ using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
+    internal sealed record Audio8RadioCandidate(string Query, string TrackKey);
+
     internal sealed record Audio8RankedTrack(string Title, string Author, int Plays);
 
     internal sealed record Audio8RankedAuthor(string Author, int Plays);
@@ -775,6 +777,128 @@ namespace sblngavnav6.Audio8
             }
 
             return list;
+        }
+
+        public async Task<List<Audio8RadioCandidate>> GetRadioCandidatesAsync(
+            ulong guildId,
+            IReadOnlyList<ulong> listenerIds,
+            int limit = 25,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Configured)
+                return [];
+
+            try
+            {
+                await EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
+                await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
+
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var likes = new List<Audio8RadioCandidate>();
+
+                if (listenerIds is { Count: > 0 })
+                {
+                    var takeUsers = listenerIds.Take(20).ToArray();
+                    var placeholders = string.Join(",", takeUsers.Select((_, i) => $"@u{i}"));
+                    var likesSql = $"SELECT track_id, source_key FROM spotify_likes WHERE user_id IN ({placeholders}) ORDER BY liked_at DESC LIMIT 60";
+
+                    await using var likesCmd = Cmd(conn, likesSql);
+                    for (var i = 0; i < takeUsers.Length; i++)
+                        likesCmd.Parameters.AddWithValue($"@u{i}", takeUsers[i]);
+
+                    await using var r = await likesCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        var trackId = r.IsDBNull(0) ? null : r.GetString(0);
+                        if (string.IsNullOrWhiteSpace(trackId))
+                            continue;
+
+                        var url = $"https://open.spotify.com/track/{trackId}";
+                        var key = r.IsDBNull(1) || string.IsNullOrWhiteSpace(r.GetString(1)) ? "u:" + url : r.GetString(1);
+                        if (seen.Add(key) && seen.Add("u:" + url))
+                            likes.Add(new Audio8RadioCandidate(url, key));
+                    }
+                }
+
+                var history = new List<Audio8RadioCandidate>();
+                const string historySql = @"
+                    SELECT track_key, title, author
+                    FROM play_history
+                    WHERE guild_id = @g
+                      AND source NOT IN ('flowery', 'flowery-tts', 'TTS', 'Discord')
+                      AND duration_ms > 15000
+                      AND duration_ms < 1200000
+                    ORDER BY played_at DESC
+                    LIMIT 150";
+
+                await using (var histCmd = Cmd(conn, historySql))
+                {
+                    histCmd.Parameters.AddWithValue("@g", guildId);
+                    await using var r = await histCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        var key = r.IsDBNull(0) ? null : r.GetString(0);
+                        var title = r.IsDBNull(1) ? "" : r.GetString(1);
+                        var author = r.IsDBNull(2) ? "" : r.GetString(2);
+
+                        if (string.IsNullOrWhiteSpace(key) || !seen.Add(key))
+                            continue;
+
+                        string query = null;
+                        if (key.StartsWith("u:", StringComparison.Ordinal))
+                        {
+                            var url = key[2..];
+                            if (Audio8Query.IsAllowedUrl(url)
+                                && !url.Contains("cdn.discordapp.com", StringComparison.OrdinalIgnoreCase)
+                                && !url.Contains("media.discordapp.net", StringComparison.OrdinalIgnoreCase))
+                                query = url;
+                        }
+
+                        if (string.IsNullOrWhiteSpace(query) && !string.IsNullOrWhiteSpace(title))
+                        {
+                            var cleanAuthor = string.IsNullOrWhiteSpace(author)
+                                || author.Equals("unknown", StringComparison.OrdinalIgnoreCase)
+                                || author.Equals("unknown artist", StringComparison.OrdinalIgnoreCase)
+                                ? ""
+                                : author + " - ";
+                            query = Prefixes.YouTube + cleanAuthor + title;
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(query))
+                            history.Add(new Audio8RadioCandidate(query, key));
+                    }
+                }
+
+                ShuffleList(likes);
+                ShuffleList(history);
+
+                var combined = new List<Audio8RadioCandidate>(Math.Min(limit, likes.Count + history.Count));
+                var li = 0;
+                var hi = 0;
+                while (combined.Count < limit && (li < likes.Count || hi < history.Count))
+                {
+                    if (li < likes.Count)
+                        combined.Add(likes[li++]);
+                    if (combined.Count < limit && hi < history.Count)
+                        combined.Add(history[hi++]);
+                }
+
+                return combined;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                await LoggingService.LogWarningAsync(LogSource, $"Радио из БД не загрузилось g={guildId}: {ex.Message}").ConfigureAwait(false);
+                return [];
+            }
+
+            static void ShuffleList<T>(List<T> items)
+            {
+                for (var i = items.Count - 1; i > 0; i--)
+                {
+                    var j = Random.Shared.Next(i + 1);
+                    (items[i], items[j]) = (items[j], items[i]);
+                }
+            }
         }
 
         public void Dispose()

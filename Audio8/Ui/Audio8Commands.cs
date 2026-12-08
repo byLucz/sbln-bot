@@ -614,6 +614,21 @@ namespace sblngavnav6.Audio8
             await ReplyAsync(embed: await Audio8Embeds.Accent("луп", enabled ? "🔁 **Луп вкл**" : "⛔ **Луп выкл**"));
         }
 
+        [Command("радио")]
+        [Alias("авто", "волна")]
+        public async Task RadioAsync()
+        {
+            var player = await RequirePlayerAsync();
+            if (player is null)
+                return;
+
+            var (enabled, _) = await _service.ToggleAutoplayAsync(player, _db);
+
+            await ReplyAsync(embed: await Audio8Embeds.Accent("радио", enabled
+                ? "📻 **Радио вкл** - после очереди подбираю похожие треки"
+                : "⛔ **Радио выкл**"));
+        }
+
         [Command("перейти")]
         [Alias("пр")]
         public async Task SeekAsync([Remainder] string timecode)

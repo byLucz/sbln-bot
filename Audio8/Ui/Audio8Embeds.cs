@@ -155,6 +155,9 @@ namespace sblngavnav6.Audio8
             if (player.FilterPreset != Filters.None)
                 extra.Add($"🎛️ **Фильтр:** {player.FilterPreset}");
 
+            if (player.AutoplayEnabled)
+                extra.Add("📻 **Радио:** вкл");
+
             if (player.IsPaused || player.State is PlayerState.Paused)
                 extra.Add("⏸️ **На паузе**");
 

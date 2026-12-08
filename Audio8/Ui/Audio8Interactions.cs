@@ -226,7 +226,8 @@ namespace sblngavnav6.Audio8
             bool paused = false,
             bool showLike = false,
             int likeCount = 0,
-            bool showLabels = true) => (builder, _) =>
+            bool showLabels = true,
+            bool autoplayEnabled = false) => (builder, _) =>
         {
             builder.WithButton(
                 showLabels ? Labels.Skip : null,
@@ -238,6 +239,11 @@ namespace sblngavnav6.Audio8
                 $"{Controls.NowPlaying}:loop",
                 repeatEnabled ? ButtonStyle.Success : ButtonStyle.Secondary,
                 new Emoji(Emojis.Loop));
+            builder.WithButton(
+                showLabels ? Labels.Queue : null,
+                $"{Controls.NowPlaying}:queue",
+                ButtonStyle.Secondary,
+                new Emoji(Emojis.Queue));
             builder.WithButton(
                 null,
                 $"{Controls.NowPlaying}:menu",
@@ -260,10 +266,10 @@ namespace sblngavnav6.Audio8
                 new Emoji(paused ? Emojis.Resume : Emojis.Pause),
                 row: 1);
             builder.WithButton(
-                showLabels ? Labels.Queue : null,
-                $"{Controls.NowPlaying}:queue",
-                ButtonStyle.Secondary,
-                new Emoji(Emojis.Queue),
+                showLabels ? Labels.Radio : null,
+                $"{Controls.NowPlaying}:radio",
+                autoplayEnabled ? ButtonStyle.Success : ButtonStyle.Secondary,
+                new Emoji(Emojis.Radio),
                 row: 1);
 
             if (showLike)
@@ -346,6 +352,7 @@ namespace sblngavnav6.Audio8
             _spotify = spotify;
             _db = db;
             _audio.TrackStarted += OnTrackStartedAsync;
+            _audio.TrackEnded += OnTrackEndedAsync;
             _audio.TrackException += OnTrackExceptionAsync;
             _audio.TrackStuck += OnTrackStuckAsync;
             _service.RegisterCleanup(PruneStale);
@@ -387,6 +394,7 @@ namespace sblngavnav6.Audio8
 
             _service.RecordTrackStarted();
             player.RecordSessionTrack();
+            player.MarkPlayedInSession(args.Track);
             _db.EnqueuePlay(player.GuildId, args.Track, _service.GetVoiceListenerIds(player.GuildId));
 
             var channel = _service.ResolveTextChannel(player);
@@ -410,7 +418,7 @@ namespace sblngavnav6.Audio8
                         player.NowPlayingTrack = args.Track;
                         var showLike = player.NowPlayingExpanded && Audio8SpotifyService.Configured && Audio8SpotifyService.SupportsTrack(args.Track);
                         var likeCount = showLike ? await _spotify.CountLikesAsync(args.Track).ConfigureAwait(false) : 0;
-                        var repeatControls = Audio8Controls.NowPlaying(player.RepeatEnabled, player.NowPlayingExpanded, player.State is PlayerState.Paused, showLike, likeCount, showLabels);
+                        var repeatControls = Audio8Controls.NowPlaying(player.RepeatEnabled, player.NowPlayingExpanded, player.State is PlayerState.Paused, showLike, likeCount, showLabels, player.AutoplayEnabled);
                         await _service.ModifyAsync(existing, embed, repeatControls).ConfigureAwait(false);
                         return;
                     }
@@ -419,7 +427,7 @@ namespace sblngavnav6.Audio8
                     player.NowPlayingMessage = null;
                     player.NowPlayingTrack = null;
                     player.NowPlayingExpanded = false;
-                    var controls = Audio8Controls.NowPlaying(player.RepeatEnabled, false, showLabels: showLabels);
+                    var controls = Audio8Controls.NowPlaying(player.RepeatEnabled, false, showLabels: showLabels, autoplayEnabled: player.AutoplayEnabled);
                     var created = await _service.SendWithControlsAsync(channel, embed, controls).ConfigureAwait(false);
 
                     if (player.State is PlayerState.Destroyed || player.NowPlayingGeneration != generation)
@@ -440,6 +448,23 @@ namespace sblngavnav6.Audio8
                     LogSource,
                     $"Не удалось показать NowPlaying g={player.GuildId}: {ex.Message}");
             }
+        }
+
+        private Task OnTrackEndedAsync(object sender, TrackEndedEventArgs args)
+        {
+            if (args.Reason is not Lavalink4NET.Protocol.Payloads.Events.TrackEndReason.Finished
+                || args.Player is not Audio8Player player
+                || !player.AutoplayEnabled
+                || player.RepeatEnabled
+                || player.SilentMode
+                || player.State is PlayerState.Destroyed
+                || !player.Queue.IsEmpty
+                || _service.IsVoteRunning(player.GuildId)
+                || !_service.IsBotInVoice(player.GuildId))
+                return Task.CompletedTask;
+
+            _ = _service.TryPlayRadioNextAsync(player, args.Track, _db);
+            return Task.CompletedTask;
         }
 
         private Task OnTrackExceptionAsync(object sender, TrackExceptionEventArgs args)
@@ -697,6 +722,7 @@ namespace sblngavnav6.Audio8
             if (_disposed) return;
             _disposed = true;
             _audio.TrackStarted -= OnTrackStartedAsync;
+            _audio.TrackEnded -= OnTrackEndedAsync;
             _audio.TrackException -= OnTrackExceptionAsync;
             _audio.TrackStuck -= OnTrackStuckAsync;
         }
@@ -710,12 +736,14 @@ namespace sblngavnav6.Audio8
         private readonly Audio8Service _service;
         private readonly Audio8MessageStates _states;
         private readonly Audio8SpotifyService _spotify;
+        private readonly Audio8Db _db;
 
-        internal Audio8Components(Audio8Service service, Audio8MessageStates states, Audio8SpotifyService spotify)
+        internal Audio8Components(Audio8Service service, Audio8MessageStates states, Audio8SpotifyService spotify, Audio8Db db)
         {
             _service = service;
             _states = states;
             _spotify = spotify;
+            _db = db;
         }
 
         private async Task<bool> VoteBlocksAsync()
@@ -810,6 +838,12 @@ namespace sblngavnav6.Audio8
                 case "loop":
                     await component.DeferAsync();
                     await _service.ToggleRepeatAsync(player);
+                    await RepaintNowPlayingAsync(component, player);
+                    return;
+
+                case "radio":
+                    await component.DeferAsync();
+                    await _service.ToggleAutoplayAsync(player, _db);
                     await RepaintNowPlayingAsync(component, player);
                     return;
 
@@ -982,7 +1016,8 @@ namespace sblngavnav6.Audio8
                     player.IsPaused || player.State is PlayerState.Paused,
                     showLike,
                     likeCount,
-                    showLabels);
+                    showLabels,
+                    player.AutoplayEnabled);
 
                 await apply(embed, controls).ConfigureAwait(false);
             }).ConfigureAwait(false);

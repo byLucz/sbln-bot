@@ -33,6 +33,7 @@ namespace sblngavnav6.Audio8
             public const int MaxSearchPicks = 3;
             public const int MaxSearchVariants = 4;
             public const int ProgressBarSize = 15;
+            public const int MaxRadioHistory = 200;
         }
 
         public static class Timeouts
@@ -97,6 +98,7 @@ namespace sblngavnav6.Audio8
             public const string Pause = "⏸️";
             public const string Resume = "▶️";
             public const string Like = "❤️";
+            public const string Radio = "📻";
             public static readonly string[] Numbers = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"];
         }
 
@@ -109,6 +111,7 @@ namespace sblngavnav6.Audio8
             public const string Pause = "Пауза";
             public const string Queue = "Лист";
             public const string Like = "Лайк";
+            public const string Radio = "Радио";
             public const string PlayNow = "Включить сейчас";
             public const string OpenSpotify = "Открыть в Spotify";
             public const string Hoist = "В начало листа";

@@ -26,6 +26,9 @@ namespace sblngavnav6.Audio8
         private readonly Lock _announceLock = new();
         private readonly Lock _panelLock = new();
         private readonly Lock _sessionLock = new();
+        private readonly Lock _radioLock = new();
+        private readonly HashSet<string> _sessionTrackKeys = new(StringComparer.Ordinal);
+        private readonly Queue<LavalinkTrack> _radioBuffer = new();
         private Func<Audio8Player, Task> _onDisposing;
         private volatile TaskCompletionSource<bool> _trackStartAwaiter;
         private string _announcedKey;
@@ -107,11 +110,90 @@ namespace sblngavnav6.Audio8
 
         public bool RepeatEnabled => RepeatMode is TrackRepeatMode.Track;
 
+        public bool AutoplayEnabled { get; set; }
+
         public bool ToggleRepeat()
         {
             var enabled = !RepeatEnabled;
             RepeatMode = enabled ? TrackRepeatMode.Track : TrackRepeatMode.None;
             return enabled;
+        }
+
+        public bool ToggleAutoplay()
+        {
+            AutoplayEnabled = !AutoplayEnabled;
+            return AutoplayEnabled;
+        }
+
+        internal void MarkPlayedInSession(LavalinkTrack track)
+        {
+            if (track is null)
+                return;
+
+            var key = Audio8Service.TrackKey(track);
+            lock (_radioLock)
+            {
+                if (_sessionTrackKeys.Count >= Limits.MaxRadioHistory)
+                    _sessionTrackKeys.Clear();
+                _sessionTrackKeys.Add(key);
+            }
+        }
+
+        internal bool WasPlayedInSession(LavalinkTrack track)
+        {
+            if (track is null)
+                return false;
+
+            var key = Audio8Service.TrackKey(track);
+            lock (_radioLock)
+                return _sessionTrackKeys.Contains(key);
+        }
+
+        internal bool WasPlayedInSession(string trackKey)
+        {
+            if (string.IsNullOrWhiteSpace(trackKey))
+                return false;
+
+            lock (_radioLock)
+                return _sessionTrackKeys.Contains(trackKey);
+        }
+
+        internal bool TryDequeueRadio(out LavalinkTrack track)
+        {
+            lock (_radioLock)
+            {
+                while (_radioBuffer.Count > 0)
+                {
+                    var next = _radioBuffer.Dequeue();
+                    if (!_sessionTrackKeys.Contains(Audio8Service.TrackKey(next)))
+                    {
+                        track = next;
+                        return true;
+                    }
+                }
+            }
+
+            track = null;
+            return false;
+        }
+
+        internal void RefillRadioBuffer(IEnumerable<LavalinkTrack> tracks)
+        {
+            lock (_radioLock)
+            {
+                _radioBuffer.Clear();
+                foreach (var track in tracks)
+                {
+                    if (track is not null && !_sessionTrackKeys.Contains(Audio8Service.TrackKey(track)))
+                        _radioBuffer.Enqueue(track);
+                }
+            }
+        }
+
+        internal void ClearRadioBuffer()
+        {
+            lock (_radioLock)
+                _radioBuffer.Clear();
         }
 
         public async Task<T> LockedAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken = default)
