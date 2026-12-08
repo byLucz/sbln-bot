@@ -299,7 +299,7 @@ namespace sblngavnav6.Audio8
             if (!await RequireConnectedAsync())
                 return;
 
-            await _service.LeaveAsync(Context.Guild.Id);
+            await _service.LeaveAsync(Context.Guild.Id, reportSession: true);
         }
 
         [Command("источник")]
@@ -609,7 +609,7 @@ namespace sblngavnav6.Audio8
             if (player is null)
                 return;
 
-            var enabled = player.ToggleRepeat();
+            var (enabled, _) = await _service.ToggleRepeatAsync(player);
 
             await ReplyAsync(embed: await Audio8Embeds.Accent("луп", enabled ? "🔁 **Луп вкл**" : "⛔ **Луп выкл**"));
         }

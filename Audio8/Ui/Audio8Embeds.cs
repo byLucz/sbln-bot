@@ -134,6 +134,12 @@ namespace sblngavnav6.Audio8
         public static Task<Embed> Error(string sub, string error) =>
             EmbedHandler.MusicError(sub, error);
 
+        public static Task<Embed> SessionEnded(int tracks, TimeSpan listened) =>
+            EmbedHandler.Music(
+                "сессия",
+                $"🏁 **Сессия завершена**\nнаслушали на **{FormatAge(listened)}** / **{tracks}** {TrackWord(tracks)}",
+                Color.DarkPurple);
+
         public static Task<Embed> NowPlaying(LavalinkTrack track, Audio8Player player)
         {
             var extra = new List<string>();

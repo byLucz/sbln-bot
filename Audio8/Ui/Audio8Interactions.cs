@@ -386,6 +386,7 @@ namespace sblngavnav6.Audio8
                 return;
 
             _service.RecordTrackStarted();
+            player.RecordSessionTrack();
             _db.EnqueuePlay(player.GuildId, args.Track, _service.GetVoiceListenerIds(player.GuildId));
 
             var channel = _service.ResolveTextChannel(player);
@@ -406,6 +407,7 @@ namespace sblngavnav6.Audio8
 
                     if (kind is Audio8Announcement.Repeat && player.NowPlayingMessage is { } existing)
                     {
+                        player.NowPlayingTrack = args.Track;
                         var showLike = player.NowPlayingExpanded && Audio8SpotifyService.Configured && Audio8SpotifyService.SupportsTrack(args.Track);
                         var likeCount = showLike ? await _spotify.CountLikesAsync(args.Track).ConfigureAwait(false) : 0;
                         var repeatControls = Audio8Controls.NowPlaying(player.RepeatEnabled, player.NowPlayingExpanded, player.State is PlayerState.Paused, showLike, likeCount, showLabels);
@@ -415,6 +417,7 @@ namespace sblngavnav6.Audio8
 
                     var previous = player.NowPlayingMessage;
                     player.NowPlayingMessage = null;
+                    player.NowPlayingTrack = null;
                     player.NowPlayingExpanded = false;
                     var controls = Audio8Controls.NowPlaying(player.RepeatEnabled, false, showLabels: showLabels);
                     var created = await _service.SendWithControlsAsync(channel, embed, controls).ConfigureAwait(false);
@@ -427,6 +430,7 @@ namespace sblngavnav6.Audio8
                     }
 
                     player.NowPlayingMessage = created;
+                    player.NowPlayingTrack = args.Track;
                     _ = ClearControlsAsync(previous);
                 }).ConfigureAwait(false);
             }
@@ -805,7 +809,7 @@ namespace sblngavnav6.Audio8
 
                 case "loop":
                     await component.DeferAsync();
-                    player.ToggleRepeat();
+                    await _service.ToggleRepeatAsync(player);
                     await RepaintNowPlayingAsync(component, player);
                     return;
 
@@ -819,7 +823,7 @@ namespace sblngavnav6.Audio8
         {
             if (!Audio8SpotifyService.Configured) { await RespondAsync("лайки Spotify не настроены", ephemeral: true); return; }
 
-            var targetTrack = player.CurrentTrack;
+            var targetTrack = player.CurrentTrack ?? player.NowPlayingTrack;
             if (targetTrack is null) { await RespondAsync("сейчас ничего не играет", ephemeral: true); return; }
             if (!Audio8SpotifyService.SupportsTrack(targetTrack)) { await RespondAsync("такой трек нельзя добавить в Spotify", ephemeral: true); return; }
 
@@ -962,7 +966,7 @@ namespace sblngavnav6.Audio8
                 if (player.State is PlayerState.Destroyed
                     || player.NowPlayingMessage is null
                     || (requiredMessageId is { } id && player.NowPlayingMessage.Id != id)
-                    || player.CurrentTrack is not { } track)
+                    || (player.CurrentTrack ?? player.NowPlayingTrack) is not { } track)
                     return;
 
                 if (expectedTrackKey is not null && Audio8Service.TrackKey(track) != expectedTrackKey)
