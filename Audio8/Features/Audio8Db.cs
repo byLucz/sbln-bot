@@ -614,8 +614,9 @@ namespace sblngavnav6.Audio8
             catch (OperationCanceledException) { }
         }
 
-        public async Task<Audio8GuildStats> GetGuildStatsAsync(ulong guildId, DateTime? sinceUtc = null)
+        public async Task<Audio8GuildStats> GetGuildStatsAsync(ulong guildId, DateTime? sinceUtc = null, int limit = 5)
         {
+            limit = Math.Clamp(limit, 1, 10);
             await TryFlushBeforeStatsAsync().ConfigureAwait(false);
             await EnsureSchemaAsync().ConfigureAwait(false);
 
@@ -649,7 +650,7 @@ namespace sblngavnav6.Audio8
 
             var topTracks = await ReadTopTracksAsync(
                 conn,
-                $"SELECT MAX(title), MAX(author), COUNT(*) AS c FROM play_history WHERE guild_id = @g{sinceClause} GROUP BY track_key ORDER BY c DESC LIMIT 5",
+                $"SELECT MAX(title), MAX(author), COUNT(*) AS c FROM play_history WHERE guild_id = @g{sinceClause} GROUP BY track_key ORDER BY c DESC LIMIT {limit}",
                 cmd =>
                 {
                     cmd.Parameters.AddWithValue("@g", guildId);
@@ -658,7 +659,7 @@ namespace sblngavnav6.Audio8
 
             var topAuthors = await ReadTopAuthorsAsync(
                 conn,
-                $"SELECT author, COUNT(*) AS c FROM play_history WHERE guild_id = @g{sinceClause} AND author <> '' AND author NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY author ORDER BY c DESC LIMIT 5",
+                $"SELECT author, COUNT(*) AS c FROM play_history WHERE guild_id = @g{sinceClause} AND author <> '' AND author NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY author ORDER BY c DESC LIMIT {limit}",
                 cmd =>
                 {
                     cmd.Parameters.AddWithValue("@g", guildId);
@@ -688,8 +689,9 @@ namespace sblngavnav6.Audio8
             return new Audio8GuildStats(totalPlays, totalDurationMs, uniqueTracks, topTracks, topAuthors, topListeners);
         }
 
-        public async Task<Audio8UserStats> GetUserStatsAsync(ulong guildId, ulong userId, DateTime? sinceUtc = null)
+        public async Task<Audio8UserStats> GetUserStatsAsync(ulong guildId, ulong userId, DateTime? sinceUtc = null, int limit = 5)
         {
+            limit = Math.Clamp(limit, 1, 10);
             await TryFlushBeforeStatsAsync().ConfigureAwait(false);
             await EnsureSchemaAsync().ConfigureAwait(false);
 
@@ -723,7 +725,7 @@ namespace sblngavnav6.Audio8
 
             var topTracks = await ReadTopTracksAsync(
                 conn,
-                $"SELECT MAX(h.title), MAX(h.author), COUNT(*) AS c FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause} GROUP BY h.track_key ORDER BY c DESC LIMIT 5",
+                $"SELECT MAX(h.title), MAX(h.author), COUNT(*) AS c FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause} GROUP BY h.track_key ORDER BY c DESC LIMIT {limit}",
                 cmd =>
                 {
                     cmd.Parameters.AddWithValue("@g", guildId);
@@ -733,7 +735,7 @@ namespace sblngavnav6.Audio8
 
             var topAuthors = await ReadTopAuthorsAsync(
                 conn,
-                $"SELECT h.author, COUNT(*) AS c FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause} AND h.author <> '' AND h.author NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY h.author ORDER BY c DESC LIMIT 5",
+                $"SELECT h.author, COUNT(*) AS c FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause} AND h.author <> '' AND h.author NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY h.author ORDER BY c DESC LIMIT {limit}",
                 cmd =>
                 {
                     cmd.Parameters.AddWithValue("@g", guildId);

@@ -73,6 +73,7 @@ namespace sblngavnav6.Audio8
                         targetUser.Id,
                         periodKey,
                         periodLabel,
+                        "ov",
                         userStats);
 
                     await ComponentsV2Handler.SendAsync(Context.Channel, card);
@@ -82,9 +83,9 @@ namespace sblngavnav6.Audio8
                 var guildStats = await _db.GetGuildStatsAsync(Context.Guild.Id, sinceUtc);
                 var guildCard = Audio8StatsV2.GuildStats(
                     Context.Guild.Name,
-                    Context.Guild.IconUrl,
                     periodKey,
                     periodLabel,
+                    "ov",
                     guildStats,
                     id => Context.Guild.GetUser(id)?.DisplayName ?? $"<@{id}>");
 
@@ -167,8 +168,8 @@ namespace sblngavnav6.Audio8
             await ComponentsV2Handler.TryUpdateAsync(component, card);
         }
 
-        [ComponentInteraction($"{Controls.MusicStatsV2}:*:*")]
-        public async Task MusicStatsPeriodAsync(string scope, string periodKey)
+        [ComponentInteraction($"{Controls.MusicStatsV2}:*:*:*:*")]
+        public async Task MusicStatsNavAsync(string kind, string scope, string tab, string periodKey)
         {
             if (Context.Interaction is not SocketMessageComponent component)
                 return;
@@ -182,19 +183,23 @@ namespace sblngavnav6.Audio8
             if (periodKey is not ("1d" or "7d" or "30d" or "all"))
                 periodKey = "all";
 
+            if (scope == "me")
+                scope = Context.User.Id.ToString();
+
             await component.DeferAsync();
             var (sinceUtc, periodLabel) = Audio8StatsV2.ResolvePeriod(periodKey);
+            var limit = tab is "tr" or "au" ? 10 : 5;
 
             try
             {
                 if (scope == "g")
                 {
-                    var guildStats = await _db.GetGuildStatsAsync(Context.Guild.Id, sinceUtc);
+                    var guildStats = await _db.GetGuildStatsAsync(Context.Guild.Id, sinceUtc, limit);
                     var card = Audio8StatsV2.GuildStats(
                         Context.Guild.Name,
-                        Context.Guild.IconUrl,
                         periodKey,
                         periodLabel,
+                        tab,
                         guildStats,
                         id => Context.Guild.GetUser(id)?.DisplayName ?? $"<@{id}>");
 
@@ -207,7 +212,7 @@ namespace sblngavnav6.Audio8
                     var user = Context.Guild.GetUser(userId) ?? (IUser)await Context.Client.GetUserAsync(userId);
                     var userLabel = user is IGuildUser gu ? gu.DisplayName : user?.Username ?? $"<@{userId}>";
                     var avatarUrl = user is not null ? Utils.Chat.Avatar(user) : Utils.Chat.DefaultAvatar;
-                    var userStats = await _db.GetUserStatsAsync(Context.Guild.Id, userId, sinceUtc);
+                    var userStats = await _db.GetUserStatsAsync(Context.Guild.Id, userId, sinceUtc, limit);
 
                     var card = Audio8StatsV2.UserStats(
                         userLabel,
@@ -215,6 +220,7 @@ namespace sblngavnav6.Audio8
                         userId,
                         periodKey,
                         periodLabel,
+                        tab,
                         userStats);
 
                     await ComponentsV2Handler.TryUpdateAsync(component, card);
