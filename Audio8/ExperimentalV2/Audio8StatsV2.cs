@@ -22,7 +22,7 @@ namespace sblngavnav6.Audio8
             ("ov", "Обзор", "📊"),
             ("tr", "Треки", "🎵"),
             ("au", "Авторы", "👤"),
-            ("ls", "Слушатели", "🎧")
+            ("ls", "Топ", "🏆")
         ];
 
         private static readonly (string Key, string Label, string Emote)[] UserTabs =
@@ -71,75 +71,69 @@ namespace sblngavnav6.Audio8
             var allocMb = Math.Max(1, statistics.MemoryUsage.AllocatedMemory / 1024 / 1024);
             var ramRatio = (double)usedMb / allocMb;
 
-            return ComponentsV2Handler.Message()
-                .Container(healthColor, card =>
-                {
-                    card.HeaderWithButton(
-                            $"## 🎛️ LavaStats\n-# {statusBadge}, обновлено {FormatAge(age)} назад",
-                            "Обновить",
-                            $"{Controls.LavaStatsV2}:refresh",
-                            ButtonStyle.Secondary,
-                            new Emoji("🔄"))
-                        .Divider();
+            var snapshotText = context.SnapshotAt is null
+                ? "`ещё не сохранялся`"
+                : $"сохранён `{FormatAge(DateTimeOffset.UtcNow - context.SnapshotAt.Value)}` назад, гильдий: `{context.SnapshotGuilds}`";
 
-                    var coreLines = new List<string>
-                    {
-                        $"🎧 **Плееры:** наших `{context.Players}` / играет `{context.Playing}` / в очередях `{context.QueuedTracks}` {Audio8Embeds.TrackWord(context.QueuedTracks)}",
-                        $"🖥️ **Lavalink** (аптайм `{FormatAge(statistics.Uptime)}`)",
-                        $"`CPU` `{ComponentsV2Handler.Bar(statistics.ProcessorUsage.LavalinkLoad, 8)}` `{Percent(statistics.ProcessorUsage.LavalinkLoad, 1)}` (система `{Percent(statistics.ProcessorUsage.SystemLoad, 1)}`)",
-                        $"`RAM` `{ComponentsV2Handler.Bar(ramRatio, 8)}` `{usedMb}` / `{allocMb}MB`"
-                    };
+            var coreLines = new List<string>
+            {
+                $"🎧 **Плееры:** наших `{context.Players}` / играет `{context.Playing}` / в очередях `{context.QueuedTracks}` {Audio8Embeds.TrackWord(context.QueuedTracks)}",
+                $"🖥️ **Lavalink** (аптайм `{FormatAge(statistics.Uptime)}`)",
+                $"`CPU` `{ComponentsV2Handler.Bar(statistics.ProcessorUsage.LavalinkLoad, 8)}` `{Percent(statistics.ProcessorUsage.LavalinkLoad, 1)}` (система `{Percent(statistics.ProcessorUsage.SystemLoad, 1)}`)",
+                $"`RAM` `{ComponentsV2Handler.Bar(ramRatio, 8)}` `{usedMb}` / `{allocMb}MB`"
+            };
 
-                    if (hasFrames)
-                        coreLines.Add($"📶 **Звук:** `{ComponentsV2Handler.Bar(1 - lossRate, 8)}` потери `{Percent(lossRate, 2)}` ({lost} из {totalFrames})");
+            if (hasFrames)
+                coreLines.Add($"📶 **Звук:** `{ComponentsV2Handler.Bar(1 - lossRate, 8)}` потери `{Percent(lossRate, 2)}` ({lost} из {totalFrames})");
 
-                    card.Text(string.Join("\n", coreLines));
-                })
-                .Container(Color.Purple, card =>
-                {
-                    var sessionParts = new List<string> { $"за сессию: `{context.SessionPlays}` {Audio8Embeds.TrackWord(context.SessionPlays)}" };
-                    if (context.SessionErrors > 0)
-                        sessionParts.Add($"ошибок: `{context.SessionErrors}`");
-                    if (context.SessionReserveSaves > 0)
-                        sessionParts.Add($"резерв спас: `{context.SessionReserveSaves}`");
+            coreLines.Add($"💾 **Снимок:** {snapshotText}");
 
-                    var loadLine = context.LoadCount > 0
-                        ? $"поиск: `~{context.AvgLoadMs}мс` ({context.LoadCount} запр.)"
-                        : "поиск: `пока нет запросов`";
+            var sessionParts = new List<string> { $"за сессию: `{context.SessionPlays}` {Audio8Embeds.TrackWord(context.SessionPlays)}" };
+            if (context.SessionErrors > 0)
+                sessionParts.Add($"ошибок: `{context.SessionErrors}`");
+            if (context.SessionReserveSaves > 0)
+                sessionParts.Add($"резерв спас: `{context.SessionReserveSaves}`");
 
-                    var audioLines = new List<string>
-                    {
-                        "**⚡ Audio8**",
-                        string.Join(" / ", sessionParts),
-                        loadLine,
-                        $"Spotify: кэш `{context.SpotifyCache}`, авто `{context.SpotifyAutoMatches}` / выбор `{context.SpotifyChoicePrompts}`"
-                    };
+            var loadLine = context.LoadCount > 0
+                ? $"поиск: `~{context.AvgLoadMs}мс` ({context.LoadCount} запр.)"
+                : "поиск: `пока нет запросов`";
 
-                    if (context.DbTotalsAvailable)
-                        audioLines.Add($"всего в БД: `{context.DbTotalPlays}` {Audio8Embeds.TrackWord(context.DbTotalPlays)} / `{context.DbTotalLikes}` ❤️");
+            var audioLines = new List<string>
+            {
+                "**⚡ Audio8**",
+                string.Join(" / ", sessionParts),
+                loadLine,
+                $"Spotify: кэш `{context.SpotifyCache}`, авто `{context.SpotifyAutoMatches}` / выбор `{context.SpotifyChoicePrompts}`"
+            };
 
-                    var warnings = new List<string>();
-                    if (context.BufferedPlays > 0 || context.FlushBackoffSeconds > 0)
-                    {
-                        var backoff = context.FlushBackoffSeconds > 0 ? $" (пауза {context.FlushBackoffSeconds}с)" : "";
-                        warnings.Add($"⚠️ буфер БД: `{context.BufferedPlays}`{backoff}");
-                    }
-                    if (context.SpotifyRateLimitSeconds > 0)
-                        warnings.Add($"429 Spotify: `{context.SpotifyRateLimitSeconds}с`");
-                    if (warnings.Count > 0)
-                        audioLines.Add(string.Join(", ", warnings));
+            if (context.DbTotalsAvailable)
+                audioLines.Add($"всего в БД: `{context.DbTotalPlays}` {Audio8Embeds.TrackWord(context.DbTotalPlays)} / `{context.DbTotalLikes}` ❤️");
 
-                    var snapshotText = context.SnapshotAt is null
-                        ? "`ещё не сохранялся`"
-                        : $"сохранён `{FormatAge(DateTimeOffset.UtcNow - context.SnapshotAt.Value)}` назад, гильдий: `{context.SnapshotGuilds}`";
+            var warnings = new List<string>();
+            if (context.BufferedPlays > 0 || context.FlushBackoffSeconds > 0)
+            {
+                var backoff = context.FlushBackoffSeconds > 0 ? $" (пауза {context.FlushBackoffSeconds}с)" : "";
+                warnings.Add($"⚠️ буфер БД: `{context.BufferedPlays}`{backoff}");
+            }
+            if (context.SpotifyRateLimitSeconds > 0)
+                warnings.Add($"429 Spotify: `{context.SpotifyRateLimitSeconds}с`");
+            if (warnings.Count > 0)
+                audioLines.Add(string.Join(", ", warnings));
 
-                    card.Text(string.Join("\n", audioLines))
-                        .Divider()
-                        .Text(
-                            $"💾 **Снимок:** {snapshotText}\n" +
-                            $"🔁 **Резерв (yt-dlp):** {reserveStatus}")
-                        .Footer($"{EmbedHandler.MusicFooter} & sbln статистикс🔭");
-                })
+            audioLines.Add($"🔁 **Резерв (yt-dlp):** {reserveStatus}");
+
+            return ComponentsV2Handler.Card(healthColor)
+                .HeaderWithButton(
+                    $"## 🎛️ LavaStats\n-# {statusBadge}, обновлено {FormatAge(age)} назад",
+                    "Обновить",
+                    $"{Controls.LavaStatsV2}:refresh",
+                    ButtonStyle.Secondary,
+                    new Emoji("🔄"))
+                .Divider()
+                .Text(string.Join("\n", coreLines))
+                .Divider(SeparatorSpacingSize.Large)
+                .Text(string.Join("\n", audioLines))
+                .Footer($"{EmbedHandler.MusicFooter} & sbln статистикс🔭")
                 .Build();
         }
 
@@ -190,7 +184,7 @@ namespace sblngavnav6.Audio8
 
                         if (stats.TopListeners.Count > 0)
                         {
-                            blocks.Add("**🎧 Главные слушатели**\n" + string.Join("\n",
+                            blocks.Add("**🏆 Топ слушателей**\n" + string.Join("\n",
                                 stats.TopListeners.Take(3).Select((l, i) =>
                                     $"{RankBadge(i)} **{Truncate(userName(l.UserId), 28)}** - {l.Plays} ({FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, l.DurationMs)))})")));
                         }
@@ -222,8 +216,15 @@ namespace sblngavnav6.Audio8
             var scope = userId.ToString();
 
             var card = ComponentsV2Handler.MusicCard()
+                .HeaderWithButton(
+                    $"## {EmbedHandler.MusicFooter}, статистика",
+                    "Сервер",
+                    $"{Controls.MusicStatsV2}:h:g:ov:{periodKey}",
+                    ButtonStyle.Secondary,
+                    new Emoji("🏠"))
+                .Divider()
                 .HeaderWithThumbnail(
-                    $"## {EmbedHandler.MusicFooter}, статистика\n**{Truncate(displayName, 50)}**, {periodLabel}",
+                    $"### {Truncate(displayName, 50)}\n-# {periodLabel}",
                     avatarUrl,
                     displayName);
 
@@ -265,11 +266,7 @@ namespace sblngavnav6.Audio8
 
             return card
                 .Divider()
-                .ActionRow(row =>
-                {
-                    AddTabButtons(row, UserTabs, scope, tab, periodKey);
-                    row.WithButton("Сервер", $"{Controls.MusicStatsV2}:t:g:ov:{periodKey}", ButtonStyle.Secondary, new Emoji("🏠"));
-                })
+                .ActionRow(row => AddTabButtons(row, UserTabs, scope, tab, periodKey))
                 .ActionRow(row => AddPeriodButtons(row, scope, tab, periodKey))
                 .Footer($"powered by {EmbedHandler.AudioEngine}")
                 .Build();
@@ -300,13 +297,11 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            var maxPlays = Math.Max(1, listeners[0].Plays);
             for (var i = 0; i < listeners.Count && i < 5; i++)
             {
                 var l = listeners[i];
-                var bar = ComponentsV2Handler.Bar((double)l.Plays / maxPlays, 8);
                 var dur = FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, l.DurationMs)));
-                var line = $"{RankBadge(i)} **{Truncate(userName(l.UserId), 32)}**\n`{bar}` **{l.Plays}** {Audio8Embeds.TrackWord(l.Plays)}, {dur}";
+                var line = $"{RankBadge(i)} **{Truncate(userName(l.UserId), 32)}**\n{l.Plays} {Audio8Embeds.TrackWord(l.Plays)}, {dur}";
 
                 card.HeaderWithButton(
                     line,
@@ -322,13 +317,7 @@ namespace sblngavnav6.Audio8
             if (tracks.Count == 0)
                 return $"**{title}**\n*данных нет*";
 
-            var maxPlays = Math.Max(1, tracks[0].Plays);
-            var lines = tracks.Select((t, i) =>
-            {
-                var bar = ComponentsV2Handler.Bar((double)t.Plays / maxPlays, 6);
-                return $"{RankBadge(i)} `{bar}` **{FormatTrackName(t)}** ({t.Plays})";
-            });
-
+            var lines = tracks.Take(9).Select((t, i) => $"{RankBadge(i)} **{FormatTrackName(t)}** ({t.Plays})");
             return $"**{title}**\n" + string.Join("\n", lines);
         }
 
@@ -337,13 +326,7 @@ namespace sblngavnav6.Audio8
             if (authors.Count == 0)
                 return $"**{title}**\n*данных нет*";
 
-            var maxPlays = Math.Max(1, authors[0].Plays);
-            var lines = authors.Select((a, i) =>
-            {
-                var bar = ComponentsV2Handler.Bar((double)a.Plays / maxPlays, 6);
-                return $"{RankBadge(i)} `{bar}` **{Truncate(a.Author, 40)}** ({a.Plays})";
-            });
-
+            var lines = authors.Take(9).Select((a, i) => $"{RankBadge(i)} **{Truncate(a.Author, 45)}** ({a.Plays})");
             return $"**{title}**\n" + string.Join("\n", lines);
         }
 
@@ -351,16 +334,14 @@ namespace sblngavnav6.Audio8
             string.Join("\n", tracks.Select((t, i) => $"{RankBadge(i)} **{FormatTrackName(t)}** ({t.Plays})"));
 
         private static string FormatTrackName(Audio8RankedTrack t) =>
-            string.IsNullOrWhiteSpace(t.Author)
-                ? Truncate(t.Title, 50)
-                : $"{Truncate(t.Title, 36)} - {Truncate(t.Author, 22)}";
+            TrackLabel(t.Author, t.Title, null, maxAuthor: 22, maxTitle: 36);
 
         private static string RankBadge(int index) => index switch
         {
             0 => "🥇",
             1 => "🥈",
             2 => "🥉",
-            _ => $"`{index + 1}.`"
+            _ => $"{index + 1}"
         };
 
         private static string NormalizeGuildTab(string tab) =>

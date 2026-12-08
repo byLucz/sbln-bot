@@ -188,7 +188,7 @@ namespace sblngavnav6.Audio8
 
             await component.DeferAsync();
             var (sinceUtc, periodLabel) = Audio8StatsV2.ResolvePeriod(periodKey);
-            var limit = tab is "tr" or "au" ? 10 : 5;
+            var limit = tab is "tr" or "au" ? 9 : 5;
 
             try
             {

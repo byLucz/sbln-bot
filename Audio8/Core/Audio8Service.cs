@@ -227,7 +227,9 @@ namespace sblngavnav6.Audio8
         private static string FormatVoiceStatus(LavalinkTrack track, bool paused)
         {
             var icon = paused ? "⏸️" : "🎸🎧";
-            var title = CollapseSpaces(track.Title ?? "трек");
+            var title = CleanTrackTitle(track.Title);
+            if (string.IsNullOrEmpty(title))
+                title = "трек";
             var author = CollapseSpaces(track.Author ?? "");
             if (author.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase))
                 author = author[..^8].Trim();

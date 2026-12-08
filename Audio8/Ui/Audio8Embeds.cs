@@ -24,7 +24,7 @@ namespace sblngavnav6.Audio8
             var queueDuration = TimeSpan.FromMilliseconds(Math.Min(totalMs, TimeSpan.MaxValue.TotalMilliseconds - 1000));
 
             var header = new StringBuilder();
-            header.AppendLine($"👺 **Трек:** {TrackLink(Truncate(currentTrack?.Title, 120), currentTrack?.Uri?.ToString())}");
+            header.AppendLine($"👺 **Трек:** {TrackLink(Truncate(CleanTrackTitle(currentTrack?.Title), 120), currentTrack?.Uri?.ToString())}");
             header.AppendLine($"👤 **Автор:** {Truncate(currentTrack?.Author ?? "", 60)}");
             header.AppendLine($"📦 **В очереди:** {upcoming.Count}");
             header.AppendLine($"🕓 **Длина очереди:** {FormatTime(queueDuration)}");
@@ -166,7 +166,7 @@ namespace sblngavnav6.Audio8
                 extra.Add($"🏁 **Сессия завершена:** наслушали на **{FormatAge(ended.Listened)}** / **{ended.Tracks}** {TrackWord(ended.Tracks)}");
 
             var description =
-                $"**👺 Трек:** {TrackLink(track.Title, track.Uri?.ToString())}\n" +
+                $"**👺 Трек:** {TrackLink(CleanTrackTitle(track.Title), track.Uri?.ToString())}\n" +
                 $"**👤 Автор:** {track.Author}\n" +
                 $"**⏳ Длительность:** {Length(track)}";
 
@@ -349,7 +349,7 @@ namespace sblngavnav6.Audio8
         {
             var lines = picks.Select((track, index) =>
                 $"{Emojis.Numbers[index]} " +
-                $"{TrackLink(Truncate(track.Title ?? "track", 80), track.Uri?.ToString())} - " +
+                $"{TrackLink(Truncate(CleanTrackTitle(track.Title) is { Length: > 0 } ct ? ct : "track", 80), track.Uri?.ToString())} - " +
                 $"{Truncate(track.Author ?? "unknown", 40)} - {FormatTime(track.Duration)} - " +
                 $"**{SourceLabel(track)}**");
 
