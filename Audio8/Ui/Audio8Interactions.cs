@@ -412,6 +412,9 @@ namespace sblngavnav6.Audio8
             if (player.CurrentTrack is { } current && Audio8Service.TrackKey(current) != trackKey)
                 return;
 
+            if (!player.SilentMode)
+                _ = _service.SyncVoiceStatusAsync(player, args.Track);
+
             var kind = player.ClassifyAnnouncement(args.Track);
             if (kind is Audio8Announcement.None)
                 return;
@@ -419,7 +422,6 @@ namespace sblngavnav6.Audio8
             _service.RecordTrackStarted();
             player.RecordSessionTrack();
             player.MarkPlayedInSession(args.Track);
-            _ = _service.SyncVoiceStatusAsync(player, args.Track);
             _db.EnqueuePlay(player.GuildId, args.Track, _service.GetVoiceListenerIds(player.GuildId));
 
             var channel = _service.ResolveTextChannel(player);
@@ -499,7 +501,9 @@ namespace sblngavnav6.Audio8
 
         private async Task HandleAutoplayOrClearStatusAsync(Audio8Player player, LavalinkTrack seed)
         {
-            if (!await _service.TryPlayRadioNextAsync(player, seed, _db).ConfigureAwait(false))
+            if (!await _service.TryPlayRadioNextAsync(player, seed, _db).ConfigureAwait(false)
+                && player.CurrentTrack is null
+                && player.Queue.IsEmpty)
                 await _service.ClearVoiceStatusAsync(player.GuildId).ConfigureAwait(false);
         }
 

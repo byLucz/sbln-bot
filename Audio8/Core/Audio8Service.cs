@@ -42,17 +42,20 @@ namespace sblngavnav6.Audio8
         private readonly ConcurrentDictionary<ulong, string> _searchPrefixes = new();
         private readonly ConcurrentDictionary<ulong, bool> _buttonLabels = new();
         private readonly ConcurrentDictionary<ulong, bool> _voiceStatusEnabled = new();
-        private readonly ConcurrentDictionary<ulong, (ulong ChannelId, string Status)> _voiceStatuses = new();
+        private readonly ConcurrentDictionary<ulong, (ulong ChannelId, string Status)> _appliedVoiceStatuses = new();
+        private readonly ConcurrentDictionary<ulong, (ulong ChannelId, string Status, long Ticket)> _desiredVoiceStatuses = new();
         private readonly ConcurrentDictionary<ulong, List<Audio8RecentPlaylist>> _recentPlaylists = new();
         private readonly ConcurrentDictionary<ulong, DateTimeOffset> _voluntaryLeaves = new();
         private readonly ConcurrentDictionary<ulong, int> _ghostTicks = new();
         private readonly ConcurrentDictionary<ulong, byte> _radioInFlight = new();
         private readonly SemaphoreSlim[] _guildGates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+        private readonly SemaphoreSlim[] _voiceStatusGates = Enumerable.Range(0, 16).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
         private readonly List<Action> _cleanupHooks = [];
 
         private CancellationTokenSource _cleanupCts;
         private Task _cleanupTask = Task.CompletedTask;
         private int _disposed;
+        private long _voiceStatusTicket;
         private long _sessionPlays;
         private long _sessionErrors;
         private long _sessionReserveSaves;
@@ -93,6 +96,8 @@ namespace sblngavnav6.Audio8
 
         private SemaphoreSlim GuildGate(ulong guildId) => _guildGates[(int)(guildId % (ulong)_guildGates.Length)];
 
+        private SemaphoreSlim VoiceStatusGate(ulong guildId) => _voiceStatusGates[(int)(guildId % (ulong)_voiceStatusGates.Length)];
+
         public void RegisterCleanup(Action hook)
         {
             if (hook is null) return;
@@ -117,60 +122,111 @@ namespace sblngavnav6.Audio8
         public bool ToggleVoiceStatus(ulong guildId) =>
             _voiceStatusEnabled.AddOrUpdate(guildId, false, static (_, current) => !current);
 
-        public async Task SyncVoiceStatusAsync(Audio8Player player, LavalinkTrack overrideTrack = null)
+        public Task SyncVoiceStatusAsync(Audio8Player player, LavalinkTrack overrideTrack = null)
         {
             if (player is null || player.SilentMode || player.State is PlayerState.Destroyed)
-                return;
+                return Task.CompletedTask;
 
             if (!GetVoiceStatus(player.GuildId))
-            {
-                await ClearVoiceStatusAsync(player.GuildId).ConfigureAwait(false);
-                return;
-            }
+                return ClearVoiceStatusAsync(player.GuildId);
 
             var track = overrideTrack ?? player.CurrentTrack;
             if (track is null)
-            {
-                await ClearVoiceStatusAsync(player.GuildId).ConfigureAwait(false);
-                return;
-            }
+                return ClearVoiceStatusAsync(player.GuildId);
 
-            var channel = _client.GetGuild(player.GuildId)?.GetVoiceChannel(player.VoiceChannelId);
+            var guild = _client.GetGuild(player.GuildId);
+            var channel = guild?.CurrentUser?.VoiceChannel ?? guild?.GetVoiceChannel(player.VoiceChannelId);
             if (channel is null)
-                return;
+                return Task.CompletedTask;
 
             var paused = player.IsPaused || player.State is PlayerState.Paused;
             var status = FormatVoiceStatus(track, paused);
 
-            if (_voiceStatuses.TryGetValue(player.GuildId, out var prev)
-                && prev.ChannelId == channel.Id
-                && prev.Status == status)
-                return;
-
-            try
-            {
-                await channel.SetStatusAsync(status).ConfigureAwait(false);
-                _voiceStatuses[player.GuildId] = (channel.Id, status);
-            }
-            catch (Exception ex) when (ex is HttpException or TimeoutException or OperationCanceledException) { }
+            return ApplyVoiceStatusAsync(player.GuildId, channel.Id, status);
         }
 
-        public async Task ClearVoiceStatusAsync(ulong guildId)
+        public Task ClearVoiceStatusAsync(ulong guildId)
         {
-            if (!_voiceStatuses.TryRemove(guildId, out var prev) || string.IsNullOrEmpty(prev.Status))
-                return;
+            var channelId = 0UL;
+            if (_desiredVoiceStatuses.TryGetValue(guildId, out var desired) && !string.IsNullOrEmpty(desired.Status))
+                channelId = desired.ChannelId;
+            else if (_appliedVoiceStatuses.TryGetValue(guildId, out var applied) && !string.IsNullOrEmpty(applied.Status))
+                channelId = applied.ChannelId;
 
-            var channel = _client.GetGuild(guildId)?.GetVoiceChannel(prev.ChannelId);
-            if (channel is null)
-                return;
+            if (channelId == 0)
+                return Task.CompletedTask;
 
-            try { await channel.SetStatusAsync(string.Empty).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is HttpException or TimeoutException or OperationCanceledException) { }
+            return ApplyVoiceStatusAsync(guildId, channelId, string.Empty);
+        }
+
+        private async Task ApplyVoiceStatusAsync(ulong guildId, ulong channelId, string status)
+        {
+            var ticket = Interlocked.Increment(ref _voiceStatusTicket);
+            _desiredVoiceStatuses[guildId] = (channelId, status, ticket);
+
+            var gate = VoiceStatusGate(guildId);
+            await gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_desiredVoiceStatuses.TryGetValue(guildId, out var desired) && desired.Ticket != ticket)
+                    return;
+
+                var hasApplied = _appliedVoiceStatuses.TryGetValue(guildId, out var applied) && !string.IsNullOrEmpty(applied.Status);
+                var targetChannelId = channelId;
+
+                if (string.IsNullOrEmpty(status))
+                {
+                    if (!hasApplied)
+                    {
+                        _appliedVoiceStatuses.TryRemove(guildId, out _);
+                        return;
+                    }
+                    targetChannelId = applied.ChannelId;
+                }
+                else if (hasApplied && applied.ChannelId == channelId && applied.Status == status)
+                {
+                    return;
+                }
+                else if (hasApplied && applied.ChannelId != channelId)
+                {
+                    if (_client.GetGuild(guildId)?.GetVoiceChannel(applied.ChannelId) is { } oldChannel)
+                    {
+                        try { await oldChannel.SetStatusAsync(string.Empty).ConfigureAwait(false); }
+                        catch (Exception ex) when (ex is HttpException or TimeoutException or OperationCanceledException) { }
+                    }
+                    _appliedVoiceStatuses.TryRemove(guildId, out _);
+                }
+
+                var channel = _client.GetGuild(guildId)?.GetVoiceChannel(targetChannelId);
+                if (channel is null)
+                {
+                    _appliedVoiceStatuses.TryRemove(guildId, out _);
+                    return;
+                }
+
+                try
+                {
+                    await channel.SetStatusAsync(status).ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(status))
+                        _appliedVoiceStatuses.TryRemove(guildId, out _);
+                    else
+                        _appliedVoiceStatuses[guildId] = (targetChannelId, status);
+                }
+                catch (HttpException ex) when (ex.HttpCode == System.Net.HttpStatusCode.Forbidden) { }
+                catch (Exception ex) when (ex is HttpException or TimeoutException or OperationCanceledException)
+                {
+                    await LoggingService.LogWarningAsync(LogSource, $"Статус войса g={guildId}: {ex.Message}").ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
 
         private static string FormatVoiceStatus(LavalinkTrack track, bool paused)
         {
-            var icon = paused ? "⏸️" : "🎵";
+            var icon = paused ? "⏸️" : "🎸🎧";
             var title = CollapseSpaces(track.Title ?? "трек");
             var author = CollapseSpaces(track.Author ?? "");
             if (author.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase))
@@ -262,7 +318,8 @@ namespace sblngavnav6.Audio8
                         PruneLeftGuilds(_searchPrefixes);
                         PruneLeftGuilds(_buttonLabels);
                         PruneLeftGuilds(_voiceStatusEnabled);
-                        PruneLeftGuilds(_voiceStatuses);
+                        PruneLeftGuilds(_appliedVoiceStatuses);
+                        PruneLeftGuilds(_desiredVoiceStatuses);
                         PruneLeftGuilds(_recentPlaylists);
                     }
                 }
