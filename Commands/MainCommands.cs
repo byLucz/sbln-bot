@@ -27,15 +27,17 @@ public class MainCommands : ModuleBase<SocketCommandContext>
     private readonly Audio8Service _audio;
     private readonly GVRDb _gvr;
     private readonly GVRSettingsStore _gvrSettings;
+    private readonly BugReportService _bugReports;
     private readonly IHttpClientFactory _httpClientFactory;
 
-    public MainCommands(DiscordSocketClient client, CommandHandler commandHandler, Audio8Service audio, GVRDb gvr, GVRSettingsStore gvrSettings, IHttpClientFactory httpClientFactory)
+    public MainCommands(DiscordSocketClient client, CommandHandler commandHandler, Audio8Service audio, GVRDb gvr, GVRSettingsStore gvrSettings, BugReportService bugReports, IHttpClientFactory httpClientFactory)
     {
         _client = client;
         _commandHandler = commandHandler;
         _audio = audio;
         _gvr = gvr;
         _gvrSettings = gvrSettings;
+        _bugReports = bugReports;
         _httpClientFactory = httpClientFactory;
     }
 
@@ -622,6 +624,68 @@ public class MainCommands : ModuleBase<SocketCommandContext>
                 _ => Color.Default
             }
         }));
+    }
+
+    [Command("баг")]
+    [Alias("багрепорт", "bug")]
+    public async Task ReportBugAsync([Remainder] string comment = null)
+    {
+        var hasReply = Context.Message.Reference?.MessageId.IsSpecified == true;
+        var cleanComment = string.IsNullOrWhiteSpace(comment) ? null : comment.Trim();
+
+        if (!hasReply && cleanComment is null)
+        {
+            await FailAsync("багрепорт", "ответь на проблемное сообщение и напиши `х баг [комментарий]` или опиши баг текстом");
+            return;
+        }
+
+        var isOwner = await SuperuserGate.IsBotOwnerAsync(_client, Context.User);
+        if (!_bugReports.TryAcquireCooldown(Context.User.Id, isOwner, out var retryAfter))
+        {
+            await FailAsync("багрепорт", $"подожди ещё {retryAfter} сек. перед следующим багрепортом");
+            return;
+        }
+
+        BugReportEntry entry;
+        try
+        {
+            entry = await _bugReports.CaptureAndSaveAsync(Context, cleanComment);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            await LoggingService.LogErrorAsync("BUGS", "Не удалось сохранить багрепорт в файл", ex);
+            await FailAsync("багрепорт", "не удалось сохранить багрепорт в файл");
+            return;
+        }
+
+        await LoggingService.LogInformationAsync(
+            "BUGS",
+            $"Сохранён {entry.Id} от {Context.User.Username} ({Context.User.Id}), g={Context.Guild?.Id ?? 0}, reply={entry.TargetMessage?.Id ?? 0}");
+
+        var lines = new List<string>
+        {
+            $"ID: `{entry.Id}`"
+        };
+
+        if (entry.TargetMessage is not null)
+            lines.Add($"Сообщение: [перейти]({entry.TargetMessage.JumpUrl}) ({entry.TargetMessage.AuthorName})");
+        else if (entry.TargetFetchError is not null)
+            lines.Add("Сообщение: не удалось загрузить (сохранил без текста цели)");
+
+        if (entry.Comment is not null)
+            lines.Add($"Комментарий: {FitUnicode(entry.Comment, 200)}");
+
+        lines.Add($"Снято логов: {entry.RecentLogs.Length} строк");
+
+        await ReplyAsync(
+            embed: EmbedHandler.Build(new EmbedSpec
+            {
+                Title = "🐛 Багрепорт сохранён",
+                Description = string.Join("\n", lines),
+                Color = Color.Orange
+            }),
+            messageReference: new MessageReference(Context.Message.Id),
+            allowedMentions: AllowedMentions.None);
     }
 
     private async Task FailAsync(string source, string reason) =>

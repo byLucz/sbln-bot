@@ -11,6 +11,8 @@ namespace sblngavnav6.Services
     public static class LoggingService
     {
         private const int LogRetentionDays = 14;
+        private const int RecentBufferCapacity = 40;
+        private const int MaxRecentLineLength = 1200;
 
         private sealed record LogEntry(
             DateTime Now,
@@ -30,7 +32,11 @@ namespace sblngavnav6.Services
         private static readonly string _logsDirectory =
             Environment.GetEnvironmentVariable("SBLN_LOG_DIR") ?? Path.Combine(AppContext.BaseDirectory, "logs");
         private static readonly Lazy<LogSeverity> _minSeverity = new(ResolveMinSeverity);
+        private static readonly Lock _recentLock = new();
+        private static readonly Queue<string> _recentLines = new(RecentBufferCapacity);
         private static readonly Task _consumerTask = Task.Run(ConsumeLoopAsync);
+
+        public static string LogsDirectory => _logsDirectory;
 
         private static DateTime _lastCleanupDateUtc = DateTime.MinValue;
         private static bool _fileSinkFailureReported;
@@ -58,6 +64,8 @@ namespace sblngavnav6.Services
                 var text = BuildMessage(message, exception, src, severity);
                 var isError = severity is LogSeverity.Error or LogSeverity.Critical;
 
+                RecordRecentLine(severityText, now, sourceText, text);
+
                 var entry = new LogEntry(now, severity, severityText, sourceText, text, isError, src, message, exception);
                 if (!_channel.Writer.TryWrite(entry))
                     WriteFallback(src, severity, message, exception, new InvalidOperationException("Log channel closed"));
@@ -83,6 +91,34 @@ namespace sblngavnav6.Services
                 await barrier.Task.WaitAsync(timeout ?? TimeSpan.FromSeconds(3)).ConfigureAwait(false);
             }
             catch (TimeoutException) { }
+        }
+
+        public static string[] GetRecentLines(int count = 25)
+        {
+            var take = Math.Clamp(count, 1, RecentBufferCapacity);
+            lock (_recentLock)
+            {
+                if (_recentLines.Count == 0)
+                    return [];
+
+                var all = _recentLines.ToArray();
+                return all.Length <= take ? all : all[^take..];
+            }
+        }
+
+        private static void RecordRecentLine(string severityText, DateTime now, string sourceText, string text)
+        {
+            var line = $"{severityText} {now:yyyy-MM-dd HH:mm:ss.fff} [{sourceText}] {text}";
+            if (line.Length > MaxRecentLineLength)
+                line = line[..(MaxRecentLineLength - 1)] + "…";
+
+            lock (_recentLock)
+            {
+                while (_recentLines.Count >= RecentBufferCapacity)
+                    _recentLines.Dequeue();
+
+                _recentLines.Enqueue(line);
+            }
         }
 
         private static async Task ConsumeLoopAsync()
@@ -357,29 +393,43 @@ namespace sblngavnav6.Services
 
             _lastCleanupDateUtc = utcNow.Date;
 
-            string[] files;
             try
             {
-                files = Directory.GetFiles(_logsDirectory, "*.log", SearchOption.TopDirectoryOnly);
+                CleanupOldLogsInDirectory(_logsDirectory, utcNow);
             }
             catch (Exception ex) when (IsFileSinkFailure(ex))
             {
                 ReportFileSinkFailure(_logsDirectory, ex);
-                return;
             }
+        }
 
+        internal static bool IsManagedDailyLog(string fileName) =>
+            !string.IsNullOrEmpty(fileName)
+            && fileName.EndsWith(".log", StringComparison.OrdinalIgnoreCase)
+            && (fileName.StartsWith("bot-", StringComparison.OrdinalIgnoreCase)
+                || fileName.StartsWith("errors-", StringComparison.OrdinalIgnoreCase));
+
+        internal static int CleanupOldLogsInDirectory(string directory, DateTime utcNow)
+        {
+            var files = Directory.GetFiles(directory, "*.log", SearchOption.TopDirectoryOnly);
             var threshold = utcNow.AddDays(-LogRetentionDays);
+            var deleted = 0;
 
             foreach (var file in files)
             {
                 try
                 {
                     var fileInfo = new FileInfo(file);
-                    if (fileInfo.LastWriteTimeUtc < threshold)
+                    if (IsManagedDailyLog(fileInfo.Name) && fileInfo.LastWriteTimeUtc < threshold)
+                    {
                         fileInfo.Delete();
+                        deleted++;
+                    }
                 }
                 catch (Exception ex) when (IsFileSinkFailure(ex)) { }
             }
+
+            return deleted;
         }
 
         private static string BuildMessage(string? message, Exception? exception, string? src, LogSeverity severity)
