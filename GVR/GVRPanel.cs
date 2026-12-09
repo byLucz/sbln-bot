@@ -17,23 +17,28 @@ namespace sblngavnav6.GVR
 
         [InputLabel("Шаг цепи (1-15)")]
         [ModalTextInput("step", TextInputStyle.Short, "1", maxLength: 4)]
+        [RequiredInput(false)]
         public string Step { get; set; }
 
         [InputLabel("Число слов (3-50 или рандом)")]
         [ModalTextInput("words", TextInputStyle.Short, "рандом", maxLength: 16)]
+        [RequiredInput(false)]
         public string Words { get; set; }
 
-        [InputLabel("Шанс ответа % (0-100)")]
-        [ModalTextInput("chance", TextInputStyle.Short, "5", maxLength: 4)]
-        public string Chance { get; set; }
-
-        [InputLabel("Шанс демотиватора % (0-100)")]
-        [ModalTextInput("demot", TextInputStyle.Short, "50", maxLength: 4)]
-        public string Demot { get; set; }
+        [InputLabel("Шансы %: ответ / демотиватор")]
+        [ModalTextInput("chances", TextInputStyle.Short, "5 / 50", maxLength: 16)]
+        [RequiredInput(false)]
+        public string Chances { get; set; }
 
         [InputLabel("Автосбор: кол-во / часы (1-48)")]
         [ModalTextInput("auto", TextInputStyle.Short, "100 / 24", maxLength: 24)]
+        [RequiredInput(false)]
         public string Auto { get; set; }
+
+        [InputLabel("Вербальная нищета (вкл / выкл)")]
+        [ModalTextInput("abuse", TextInputStyle.Short, "выкл", maxLength: 12)]
+        [RequiredInput(false)]
+        public string Abuse { get; set; }
     }
 
     internal static class GVRPanelBuilder
@@ -98,22 +103,19 @@ namespace sblngavnav6.GVR
             builder.WithSelectMenu(BuildChannelSelect(guild, cfg), row: row++);
 
             builder
-                .WithButton(cfg.Enabled ? "Выкл" : "Вкл", $"gvr:toggle:{cfg.GuildId}",
+                .WithButton("Активна", $"gvr:toggle:{cfg.GuildId}",
                     cfg.Enabled ? ButtonStyle.Success : ButtonStyle.Secondary,
                     new Emoji(cfg.Enabled ? "🟢" : "⚪"), row: row)
-                .WithButton(cfg.Rand ? "Слова: рандом" : $"Слова: {cfg.Count}", $"gvr:rand:{cfg.GuildId}",
-                    ButtonStyle.Secondary, row: row)
-                .WithButton(cfg.VerbalAbuseBySheff ? "Нищета: вкл" : "Нищета: выкл", $"gvr:abuse:{cfg.GuildId}",
-                    ButtonStyle.Secondary, row: row)
                 .WithButton("Параметры", $"gvr:edit:{cfg.GuildId}",
-                    ButtonStyle.Primary, new Emoji("⚙️"), row: row);
+                    ButtonStyle.Primary, new Emoji("⚙️"), row: row)
+                .WithButton("Обновить", $"gvr:refresh:{cfg.GuildId}",
+                    ButtonStyle.Secondary, new Emoji("🔄"), row: row);
 
             row++;
             builder
                 .WithButton("Собрать", $"gvr:collect:{cfg.GuildId}", ButtonStyle.Secondary, new Emoji("📥"), row: row)
-                .WithButton("Почистить", $"gvr:prune:{cfg.GuildId}", ButtonStyle.Secondary, new Emoji("🧹"), row: row)
-                .WithButton("Сброс", $"gvr:reset:{cfg.GuildId}", ButtonStyle.Danger, new Emoji("♻️"), row: row)
-                .WithButton("Обновить", $"gvr:refresh:{cfg.GuildId}", ButtonStyle.Secondary, new Emoji("🔄"), row: row);
+                .WithButton("Чистка", $"gvr:prune:{cfg.GuildId}", ButtonStyle.Secondary, new Emoji("🧹"), row: row)
+                .WithButton("Сброс", $"gvr:reset:{cfg.GuildId}", ButtonStyle.Danger, new Emoji("♻️"), row: row);
 
             return (embed, builder.Build());
         }
@@ -224,6 +226,7 @@ namespace sblngavnav6.GVR
 
         internal static bool TryParseParams(
             GVRParamsModal modal,
+            GVRConfig current,
             out uint step,
             out bool rand,
             out int count,
@@ -231,66 +234,99 @@ namespace sblngavnav6.GVR
             out uint demot,
             out uint collection,
             out int intervalMs,
+            out bool verbalAbuse,
             out string error)
         {
-            step = 1;
-            rand = true;
-            count = 10;
-            chance = 5;
-            demot = 50;
-            collection = 100;
-            intervalMs = GVRConfig.DefaultIntervalMs;
+            current ??= new GVRConfig();
+            step = current.Step;
+            rand = current.Rand;
+            count = current.Count;
+            chance = current.Chance;
+            demot = current.DemotivatorChance;
+            collection = current.Collection;
+            intervalMs = GVRConfig.ClampIntervalMs(current.IntervalMs);
+            verbalAbuse = current.VerbalAbuseBySheff;
             error = null;
 
-            if (!uint.TryParse(modal?.Step?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out step) || step is < 1 or > 15)
+            var stepRaw = modal?.Step?.Trim();
+            if (!string.IsNullOrEmpty(stepRaw)
+                && (!uint.TryParse(stepRaw, NumberStyles.None, CultureInfo.InvariantCulture, out step) || step is < 1 or > 15))
             {
                 error = "шаг цепи должен быть от 1 до 15";
                 return false;
             }
 
-            var wordsRaw = modal?.Words?.Trim() ?? string.Empty;
-            if (wordsRaw.Equals("рандом", StringComparison.OrdinalIgnoreCase) || wordsRaw == "-")
+            var wordsRaw = modal?.Words?.Trim();
+            if (!string.IsNullOrEmpty(wordsRaw))
             {
-                rand = true;
-            }
-            else if (int.TryParse(wordsRaw, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedWords) && parsedWords is >= 3 and <= 50)
-            {
-                rand = false;
-                count = parsedWords;
-            }
-            else
-            {
-                error = "число слов: от 3 до 50 или `рандом`";
-                return false;
-            }
-
-            if (!uint.TryParse(modal?.Chance?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out chance) || chance > 100)
-            {
-                error = "шанс ответа должен быть от 0 до 100";
-                return false;
+                if (wordsRaw.Equals("рандом", StringComparison.OrdinalIgnoreCase) || wordsRaw == "-")
+                {
+                    rand = true;
+                }
+                else if (int.TryParse(wordsRaw, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedWords) && parsedWords is >= 3 and <= 50)
+                {
+                    rand = false;
+                    count = parsedWords;
+                }
+                else
+                {
+                    error = "число слов: от 3 до 50 или `рандом`";
+                    return false;
+                }
             }
 
-            if (!uint.TryParse(modal?.Demot?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out demot) || demot > 100)
+            var chancesRaw = modal?.Chances?.Trim();
+            if (!string.IsNullOrEmpty(chancesRaw))
             {
-                error = "шанс демотиватора должен быть от 0 до 100";
-                return false;
+                var chanceParts = chancesRaw.Split(['/', ' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (chanceParts.Length is not (1 or 2)
+                    || !uint.TryParse(chanceParts[0], NumberStyles.None, CultureInfo.InvariantCulture, out chance)
+                    || chance > 100
+                    || (chanceParts.Length == 2
+                        && (!uint.TryParse(chanceParts[1], NumberStyles.None, CultureInfo.InvariantCulture, out demot) || demot > 100)))
+                {
+                    error = "шансы: `<ответ 0-100>` или `<ответ 0-100> / <демот 0-100>`, например `5 / 50`";
+                    return false;
+                }
             }
 
-            var autoParts = (modal?.Auto ?? string.Empty)
-                .Split(['/', ' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-            if (autoParts.Length != 2
-                || !uint.TryParse(autoParts[0], NumberStyles.None, CultureInfo.InvariantCulture, out collection)
-                || collection > 300
-                || !int.TryParse(autoParts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var hours)
-                || hours < GVRConfig.MinIntervalHours
-                || hours > GVRConfig.MaxIntervalHours)
+            var autoRaw = modal?.Auto?.Trim();
+            if (!string.IsNullOrEmpty(autoRaw))
             {
-                error = $"автосбор: `<кол-во 0-300> / <часы {GVRConfig.MinIntervalHours}-{GVRConfig.MaxIntervalHours}>`, например `100 / 24`";
-                return false;
+                var autoParts = autoRaw.Split(['/', ' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (autoParts.Length != 2
+                    || !uint.TryParse(autoParts[0], NumberStyles.None, CultureInfo.InvariantCulture, out collection)
+                    || collection > 300
+                    || !int.TryParse(autoParts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var hours)
+                    || hours < GVRConfig.MinIntervalHours
+                    || hours > GVRConfig.MaxIntervalHours)
+                {
+                    error = $"автосбор: `<кол-во 0-300> / <часы {GVRConfig.MinIntervalHours}-{GVRConfig.MaxIntervalHours}>`, например `100 / 24`";
+                    return false;
+                }
+
+                intervalMs = checked(hours * 3_600_000);
             }
 
-            intervalMs = checked(hours * 3_600_000);
+            var abuseRaw = modal?.Abuse?.Trim()?.ToLowerInvariant();
+            if (!string.IsNullOrEmpty(abuseRaw))
+            {
+                bool? parsedAbuse = abuseRaw switch
+                {
+                    "вкл" or "on" or "да" or "1" or "+" => true,
+                    "выкл" or "off" or "нет" or "0" or "-" => false,
+                    _ => null
+                };
+
+                if (parsedAbuse is null)
+                {
+                    error = "вербальная нищета: укажи `вкл` или `выкл`";
+                    return false;
+                }
+
+                verbalAbuse = parsedAbuse.Value;
+            }
+
             return true;
         }
     }
@@ -387,42 +423,6 @@ namespace sblngavnav6.GVR
             await RepaintAsync(component, guildId, isOwner, notice).ConfigureAwait(false);
         }
 
-        [ComponentInteraction("gvr:rand:*")]
-        public async Task ToggleRandAsync(ulong guildId)
-        {
-            if (Context.Interaction is not SocketMessageComponent component)
-                return;
-
-            var (ok, isOwner) = await AuthorizeAsync(guildId).ConfigureAwait(false);
-            if (!ok)
-                return;
-
-            await component.DeferAsync();
-            var updated = _settings.Update(guildId, cfg => cfg.Rand = !cfg.Rand);
-            await _db.SaveSettingsAsync(updated).ConfigureAwait(false);
-
-            var notice = updated.Rand ? "✅ Число слов: рандом" : $"✅ Число слов: {updated.Count}";
-            await RepaintAsync(component, guildId, isOwner, notice).ConfigureAwait(false);
-        }
-
-        [ComponentInteraction("gvr:abuse:*")]
-        public async Task ToggleAbuseAsync(ulong guildId)
-        {
-            if (Context.Interaction is not SocketMessageComponent component)
-                return;
-
-            var (ok, isOwner) = await AuthorizeAsync(guildId).ConfigureAwait(false);
-            if (!ok)
-                return;
-
-            await component.DeferAsync();
-            var updated = _settings.Update(guildId, cfg => cfg.VerbalAbuseBySheff = !cfg.VerbalAbuseBySheff);
-            await _db.SaveSettingsAsync(updated).ConfigureAwait(false);
-
-            var notice = updated.VerbalAbuseBySheff ? "✅ Вербальная нищета: вкл" : "✅ Вербальная нищета: выкл";
-            await RepaintAsync(component, guildId, isOwner, notice).ConfigureAwait(false);
-        }
-
         [ComponentInteraction("gvr:edit:*")]
         public async Task OpenEditModalAsync(ulong guildId)
         {
@@ -437,9 +437,9 @@ namespace sblngavnav6.GVR
             {
                 Step = cfg.Step.ToString(CultureInfo.InvariantCulture),
                 Words = cfg.Rand ? "рандом" : cfg.Count.ToString(CultureInfo.InvariantCulture),
-                Chance = cfg.Chance.ToString(CultureInfo.InvariantCulture),
-                Demot = cfg.DemotivatorChance.ToString(CultureInfo.InvariantCulture),
-                Auto = $"{cfg.Collection} / {hours}"
+                Chances = $"{cfg.Chance} / {cfg.DemotivatorChance}",
+                Auto = $"{cfg.Collection} / {hours}",
+                Abuse = cfg.VerbalAbuseBySheff ? "вкл" : "выкл"
             });
         }
 
@@ -450,8 +450,10 @@ namespace sblngavnav6.GVR
             if (!ok)
                 return;
 
+            var current = _settings.Get(guildId);
             if (!GVRPanelBuilder.TryParseParams(
                     modal,
+                    current,
                     out var step,
                     out var rand,
                     out var count,
@@ -459,6 +461,7 @@ namespace sblngavnav6.GVR
                     out var demot,
                     out var collection,
                     out var intervalMs,
+                    out var verbalAbuse,
                     out var error))
             {
                 await RespondAsync($"❌ {error}", ephemeral: true);
@@ -478,6 +481,7 @@ namespace sblngavnav6.GVR
                 cfg.DemotivatorChance = demot;
                 cfg.Collection = collection;
                 cfg.IntervalMs = intervalMs;
+                cfg.VerbalAbuseBySheff = verbalAbuse;
             });
 
             await _db.SaveSettingsAsync(updated).ConfigureAwait(false);

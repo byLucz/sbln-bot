@@ -134,7 +134,10 @@ namespace sblngavnav6.Core
                 services: _services);
 
             if (!Global.Vars.Cfg.gvrEnabled)
+            {
                 await _commands.RemoveModuleAsync<GVRCommands>();
+                await _commands.RemoveModuleAsync<GVRConfigCommands>();
+            }
 
             _commandNames = _commands.Commands
                 .SelectMany(command => command.Aliases)
