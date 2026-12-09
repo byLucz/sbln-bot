@@ -1565,6 +1565,17 @@ namespace sblngavnav6.Audio8
             }
         }
 
+        internal (int Players, int Playing, int Queued, long SessionPlays, DateTimeOffset? LastSavedAtUtc) GetQuickStats()
+        {
+            var players = _audio.Players.Players.OfType<Audio8Player>().ToArray();
+            return (
+                players.Length,
+                players.Count(player => player.State is PlayerState.Playing),
+                players.Sum(player => player.Queue.Count),
+                Interlocked.Read(ref _sessionPlays),
+                _persistence.LastSavedAtUtc);
+        }
+
         internal async Task<Audio8StatsContext> BuildStatsContextAsync(Audio8Db db, Audio8SpotifyService spotify)
         {
             var players = _audio.Players.Players.OfType<Audio8Player>().ToArray();

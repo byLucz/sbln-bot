@@ -224,6 +224,52 @@ namespace sblngavnav6.GVR
             return $"{Math.Max(1, (int)Math.Round(span.TotalMinutes))}м";
         }
 
+        internal static string FormatAutoPrefill(GVRConfig cfg)
+        {
+            var ms = GVRConfig.ClampIntervalMs(cfg.IntervalMs);
+            if (ms % 3_600_000 == 0)
+                return $"{cfg.Collection} / {ms / 3_600_000}";
+
+            var minutes = Math.Clamp((int)Math.Round(ms / 60_000.0), GVRConfig.MinIntervalHours * 60, GVRConfig.MaxIntervalHours * 60);
+            return $"{cfg.Collection} / {minutes}м";
+        }
+
+        private static bool TryParseInterval(string token, int clampedCurrentMs, out int intervalMs)
+        {
+            intervalMs = clampedCurrentMs;
+            if (string.IsNullOrWhiteSpace(token))
+                return false;
+
+            token = token.Trim();
+            if (token.EndsWith('м') || token.EndsWith('m') || token.EndsWith('М') || token.EndsWith('M'))
+            {
+                var num = token[..^1].Trim();
+                if (!int.TryParse(num, NumberStyles.None, CultureInfo.InvariantCulture, out var minutes))
+                    return false;
+
+                if (minutes < GVRConfig.MinIntervalHours * 60 || minutes > GVRConfig.MaxIntervalHours * 60)
+                    return false;
+
+                var candidateMs = checked(minutes * 60_000);
+                var currentRoundedMin = (int)Math.Round(clampedCurrentMs / 60_000.0);
+                intervalMs = clampedCurrentMs % 60_000 != 0 && minutes == currentRoundedMin
+                    ? clampedCurrentMs
+                    : candidateMs;
+                return true;
+            }
+
+            if (token.EndsWith('ч') || token.EndsWith('h') || token.EndsWith('Ч') || token.EndsWith('H'))
+                token = token[..^1].Trim();
+
+            if (!int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var hours)
+                || hours < GVRConfig.MinIntervalHours
+                || hours > GVRConfig.MaxIntervalHours)
+                return false;
+
+            intervalMs = checked(hours * 3_600_000);
+            return true;
+        }
+
         internal static bool TryParseParams(
             GVRParamsModal modal,
             GVRConfig current,
@@ -291,21 +337,17 @@ namespace sblngavnav6.GVR
             }
 
             var autoRaw = modal?.Auto?.Trim();
-            if (!string.IsNullOrEmpty(autoRaw))
+            if (!string.IsNullOrEmpty(autoRaw) && !string.Equals(autoRaw, FormatAutoPrefill(current), StringComparison.OrdinalIgnoreCase))
             {
                 var autoParts = autoRaw.Split(['/', ' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 if (autoParts.Length != 2
                     || !uint.TryParse(autoParts[0], NumberStyles.None, CultureInfo.InvariantCulture, out collection)
                     || collection > 300
-                    || !int.TryParse(autoParts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var hours)
-                    || hours < GVRConfig.MinIntervalHours
-                    || hours > GVRConfig.MaxIntervalHours)
+                    || !TryParseInterval(autoParts[1], intervalMs, out intervalMs))
                 {
                     error = $"автосбор: `<кол-во 0-300> / <часы {GVRConfig.MinIntervalHours}-{GVRConfig.MaxIntervalHours}>`, например `100 / 24`";
                     return false;
                 }
-
-                intervalMs = checked(hours * 3_600_000);
             }
 
             var abuseRaw = modal?.Abuse?.Trim()?.ToLowerInvariant();
@@ -431,14 +473,13 @@ namespace sblngavnav6.GVR
                 return;
 
             var cfg = _settings.Get(guildId);
-            var hours = Math.Clamp((int)Math.Round(GVRConfig.ClampIntervalMs(cfg.IntervalMs) / 3_600_000.0), GVRConfig.MinIntervalHours, GVRConfig.MaxIntervalHours);
 
             await Context.Interaction.RespondWithModalAsync($"gvr:modal:{guildId}", new GVRParamsModal
             {
                 Step = cfg.Step.ToString(CultureInfo.InvariantCulture),
                 Words = cfg.Rand ? "рандом" : cfg.Count.ToString(CultureInfo.InvariantCulture),
                 Chances = $"{cfg.Chance} / {cfg.DemotivatorChance}",
-                Auto = $"{cfg.Collection} / {hours}",
+                Auto = GVRPanelBuilder.FormatAutoPrefill(cfg),
                 Abuse = cfg.VerbalAbuseBySheff ? "вкл" : "выкл"
             });
         }

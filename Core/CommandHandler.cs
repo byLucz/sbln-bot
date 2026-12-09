@@ -39,7 +39,13 @@ namespace sblngavnav6.Core
         private bool _timerStarted;
         private bool _stopped;
         private bool _disposed;
+        private long _commandsOk;
+        private long _commandsFailed;
         private sealed record MailReplyRoute(ulong SenderId, ulong RecipientId, bool IsAnonymous, DateTimeOffset CreatedAt);
+
+        public long CommandsExecuted => Interlocked.Read(ref _commandsOk);
+
+        public long CommandsFailed => Interlocked.Read(ref _commandsFailed);
 
         public CommandHandler(IServiceProvider services, GVRSettingsStore gvrSettings)
         {
@@ -222,8 +228,15 @@ namespace sblngavnav6.Core
             {
                 var result = await _commands.ExecuteAsync(context, characterPos, _services);
 
-                if (!result.IsSuccess)
+                if (result.IsSuccess)
                 {
+                    Interlocked.Increment(ref _commandsOk);
+                }
+                else
+                {
+                    if (result.Error != CommandError.UnknownCommand)
+                        Interlocked.Increment(ref _commandsFailed);
+
                     var reason = result.Error == CommandError.UnknownCommand
                         ? Truncate(CollapseSpaces(context.Message.Content), 120)
                         : result.ErrorReason;
@@ -237,6 +250,7 @@ namespace sblngavnav6.Core
             }
             catch (Exception ex)
             {
+                Interlocked.Increment(ref _commandsFailed);
                 await LoggingService.LogErrorAsync("COMND", $"Ошибка выполнения команды. User={userId}", ex);
             }
         }
