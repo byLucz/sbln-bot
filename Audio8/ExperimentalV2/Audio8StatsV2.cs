@@ -182,7 +182,7 @@ namespace sblngavnav6.Audio8
 
             return ComponentsV2Handler.MusicCard()
                 .HeaderWithButton(
-                    $"## 🎛️ LavaStats\n-# {statusBadge}, обновлено {FormatAge(age)} назад",
+                    $"## 🌋 LavaStats\n-# {statusBadge}, обновлено {FormatAge(age)} назад",
                     "Обновить",
                     $"{Controls.LavaStatsV2}:refresh",
                     ButtonStyle.Secondary,
@@ -209,7 +209,7 @@ namespace sblngavnav6.Audio8
 
             var card = ComponentsV2Handler.MusicCard()
                 .HeaderWithButton(
-                    $"## {EmbedHandler.MusicFooter}, статистика",
+                    $"## 🪎 Audio8Stats",
                     "Моя",
                     $"{Controls.MusicStatsV2}:h:me:ov:{periodKey}",
                     ButtonStyle.Secondary,
@@ -272,7 +272,7 @@ namespace sblngavnav6.Audio8
                 .Divider()
                 .ActionRow(row => AddTabButtons(row, Tabs, "g", tab, periodKey))
                 .ActionRow(row => AddPeriodButtons(row, "g", tab, periodKey))
-                .Footer($"powered by {EmbedHandler.AudioEngine}")
+                .Footer($"{EmbedHandler.MusicFooter} & sbln статистикс🔭")
                 .Build();
         }
 
@@ -344,7 +344,7 @@ namespace sblngavnav6.Audio8
                 .Divider()
                 .ActionRow(row => AddTabButtons(row, Tabs, scope, tab, periodKey))
                 .ActionRow(row => AddPeriodButtons(row, scope, tab, periodKey))
-                .Footer($"powered by {EmbedHandler.AudioEngine}")
+                .Footer($"{EmbedHandler.MusicFooter} & sbln статистикс🔭")
                 .Build();
         }
 
