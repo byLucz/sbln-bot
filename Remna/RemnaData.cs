@@ -12,6 +12,7 @@ namespace sblngavnav6.Remna;
 [JsonSerializable(typeof(RemnaEnvelope<RemnaHealth>))]
 [JsonSerializable(typeof(RemnaState))]
 [JsonSerializable(typeof(RemnaEnvelope<List<RemnaHost>>))]
+[JsonSerializable(typeof(RemnaEnvelope<RemnaUsersPage>))]
 [JsonSerializable(typeof(RemnaScan))]
 [JsonSerializable(typeof(RemnaAgentHealth))]
 [JsonSerializable(typeof(RemnaAgentClean))]
@@ -26,6 +27,8 @@ public sealed record RemnaNodeRef(RemnaServer Server, RemnaNode Node)
 }
 
 public sealed record RemnaServerNodes(RemnaServer Server, RemnaResult<List<RemnaNode>> Result);
+
+public sealed record RemnaServerUsers(RemnaServer Server, RemnaResult<List<RemnaUser>> Result);
 
 public static class RemnaServerNodesExtensions
 {
@@ -53,7 +56,10 @@ public sealed class RemnaNode
     public string LastStatusMessage { get; set; }
     public DateTimeOffset? LastStatusChange { get; set; }
     public double? TrafficUsedBytes { get; set; }
+    public double? LifetimeTrafficUsedBytes { get; set; }
     public double? TrafficLimitBytes { get; set; }
+
+    public double EffectiveTrafficBytes => LifetimeTrafficUsedBytes ?? TrafficUsedBytes ?? 0;
     public string CountryCode { get; set; }
 
     public string DisplayName => Utils.Text.Flag(CountryCode) is { Length: > 0 } flag && Name?.Contains(flag) != true
@@ -331,6 +337,44 @@ public sealed class RemnaState
     public List<RemnaMaintenance> Maintenance { get; set; } = [];
     public List<RemnaIncident> Incidents { get; set; } = [];
     public Dictionary<string, RemnaCertWarning> CertAlerts { get; set; } = [];
+    public Dictionary<string, string> XrayVersions { get; set; } = [];
+    public Dictionary<string, DateTimeOffset> DiskAlerts { get; set; } = [];
+}
+
+[JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+public sealed class RemnaUsersPage
+{
+    public int Total { get; set; }
+    public List<RemnaUser> Users { get; set; }
+}
+
+[JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+public sealed class RemnaUser
+{
+    public string Username { get; set; }
+    public string Status { get; set; }
+    public double? UsedTrafficBytes { get; set; }
+    public double? LifetimeUsedTrafficBytes { get; set; }
+    public double? TrafficLimitBytes { get; set; }
+    public DateTimeOffset? OnlineAt { get; set; }
+    public RemnaUserTraffic UserTraffic { get; set; }
+
+    public double EffectiveUsedBytes => UserTraffic?.UsedTrafficBytes ?? UsedTrafficBytes ?? 0;
+
+    public double EffectiveLifetimeBytes =>
+        UserTraffic?.LifetimeUsedTrafficBytes
+        ?? LifetimeUsedTrafficBytes
+        ?? EffectiveUsedBytes;
+
+    public DateTimeOffset? EffectiveOnlineAt => UserTraffic?.OnlineAt ?? OnlineAt;
+}
+
+[JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+public sealed class RemnaUserTraffic
+{
+    public double? UsedTrafficBytes { get; set; }
+    public double? LifetimeUsedTrafficBytes { get; set; }
+    public DateTimeOffset? OnlineAt { get; set; }
 }
 
 public sealed class RemnaCertWarning

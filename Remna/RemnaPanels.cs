@@ -112,18 +112,23 @@ public static class RemnaPanelBuilder
         var slice = nodes.Skip(page * PageSize).Take(PageSize).ToList();
 
         if (slice.Count > 0)
-            builder.WithSelectMenu(new SelectMenuBuilder()
-                .WithCustomId("remna_node")
-                .WithPlaceholder("🖥️ Выбрать ноду")
-                .WithOptions(slice.Select(item => new SelectMenuOptionBuilder()
-                    .WithLabel(Utils.Text.Truncate($"{Status(item.Node)} {item.Node.Name}", 100))
-                    .WithValue(item.Key)
-                    .WithDescription(Utils.Text.Truncate(remna.Multi ? $"{item.Server.Name} / {item.Node.Address}" : item.Node.Address, 100)))
-                    .ToList()), row: 1);
+            builder.AddRow(new ActionRowBuilder()
+                .WithSelectMenu(new SelectMenuBuilder()
+                    .WithCustomId("remna_node")
+                    .WithPlaceholder("🖥️ Выбрать ноду")
+                    .WithOptions(slice.Select(item => new SelectMenuOptionBuilder()
+                        .WithLabel(Utils.Text.Truncate($"{Status(item.Node)} {item.Node.Name}", 100))
+                        .WithValue(item.Key)
+                        .WithDescription(Utils.Text.Truncate(remna.Multi ? $"{item.Server.Name} / {item.Node.Address}" : item.Node.Address, 100)))
+                        .ToList())));
 
-        builder.WithButton("Обновить", "remna_refresh", ButtonStyle.Primary, row: 2);
-        builder.WithButton("Диагностика", "remna_diag", ButtonStyle.Secondary, row: 2);
-        builder.WithButton("Рестарт всех", "remna_restart_all", ButtonStyle.Danger, row: 2);
+        builder.AddRow(new ActionRowBuilder()
+            .WithButton("Диагностика", "remna_diag", ButtonStyle.Secondary)
+            .WithButton("Топ", "remna_top", ButtonStyle.Secondary));
+
+        builder.AddRow(new ActionRowBuilder()
+            .WithButton("Обновить", "remna_refresh", ButtonStyle.Primary)
+            .WithButton("Рестарт всех", "remna_restart_all", ButtonStyle.Danger));
     };
 
     public static async Task<Embed> BuildDiagnosticsAsync(RemnaService remna, RemnaStore store)
@@ -225,6 +230,73 @@ public static class RemnaPanelBuilder
             AuthorName = "Диагностика Remnawave",
             Description = problems == 0 ? "✅ проблем нет" : $"⚠️ проблем: {problems}",
             Color = failed ? Color.Red : problems > 0 ? Color.Orange : Color.Green,
+            Fields = fields,
+            Footer = EmbedHandler.LoisFooter
+        });
+    }
+
+    public static async Task<Embed> BuildTopAsync(RemnaService remna)
+    {
+        if (remna.Servers.Count == 0)
+            return await EmbedHandler.CreateErrorEmbed(Source, "не задан ни один сервер в Remna:Servers");
+
+        var usersTask = remna.AllUsersAsync();
+        var nodesTask = remna.AllNodesAsync();
+        var serverUsers = await usersTask;
+        var serverNodes = await nodesTask;
+
+        var allUsers = serverUsers
+            .Where(s => s.Result.Ok && s.Result.Data is not null)
+            .SelectMany(s => s.Result.Data)
+            .ToList();
+
+        var totalLifetime = allUsers.Sum(u => u.EffectiveLifetimeBytes);
+
+        var topUsers = allUsers
+            .Where(u => u.EffectiveLifetimeBytes > 0)
+            .OrderByDescending(u => u.EffectiveLifetimeBytes)
+            .Take(15)
+            .Select((u, idx) => (IReadOnlyList<string>)
+            [
+                (idx + 1).ToString(),
+                Utils.Text.Truncate(Utils.Text.StripEmoji(u.Username ?? "-"), 20),
+                Utils.Text.Bytes(u.EffectiveLifetimeBytes)
+            ])
+            .ToList();
+
+        var allNodes = serverNodes.Refs();
+        var topNodes = allNodes
+            .OrderByDescending(n => n.Node.EffectiveTrafficBytes)
+            .Take(10)
+            .Select((n, idx) => (IReadOnlyList<string>)
+            [
+                (idx + 1).ToString(),
+                Utils.Text.Truncate(Utils.Text.StripEmoji(n.Node.Name ?? "-"), 20),
+                Utils.Text.Bytes(n.Node.EffectiveTrafficBytes)
+            ])
+            .ToList();
+
+        var header = new List<string>
+        {
+            $"👥 юзеров: {allUsers.Count}, 📶 всего трафика: {Utils.Text.Bytes(totalLifetime)}"
+        };
+        header.AddRange(serverUsers.Where(s => !s.Result.Ok).Select(s => $"❌ {s.Server.Name}: {s.Result.Error}"));
+
+        var fields = new List<EmbedFieldSpec>
+        {
+            new("🏆 Топ юзеров", Utils.Text.CodeTable(
+                topUsers.Count == 0 ? [] : new[] { (IReadOnlyList<string>)["#", "юзер", "трафик"] }.Concat(topUsers),
+                "данных по трафику пока нет"), false),
+            new("🖥️ Топ нод", Utils.Text.CodeTable(
+                topNodes.Count == 0 ? [] : new[] { (IReadOnlyList<string>)["#", "нода", "трафик"] }.Concat(topNodes),
+                "нод нет"), false)
+        };
+
+        return EmbedHandler.Build(new EmbedSpec
+        {
+            AuthorName = "Топ использования Remnawave",
+            Description = string.Join("\n", header),
+            Color = Color.Teal,
             Fields = fields,
             Footer = EmbedHandler.LoisFooter
         });

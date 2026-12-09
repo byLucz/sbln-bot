@@ -85,6 +85,44 @@ public sealed class RemnaService
         return result;
     }
 
+    public Task<List<RemnaServerUsers>> AllUsersAsync(CancellationToken cancellationToken = default)
+        => AllUsersInternalAsync(cancellationToken);
+
+    private async Task<List<RemnaServerUsers>> AllUsersInternalAsync(CancellationToken cancellationToken)
+        => (await Task.WhenAll(Servers.Select(async server => new RemnaServerUsers(server, await UsersAsync(server, cancellationToken))))).ToList();
+
+    public async Task<RemnaResult<List<RemnaUser>>> UsersAsync(RemnaServer server, CancellationToken cancellationToken = default)
+    {
+        const int pageSize = 500;
+        const int maxPages = 20;
+        var users = new List<RemnaUser>();
+
+        for (var pageIndex = 0; pageIndex < maxPages; pageIndex++)
+        {
+            var start = pageIndex * pageSize;
+            var res = await SendAsync(
+                server,
+                HttpMethod.Get,
+                $"/api/users?start={start}&size={pageSize}",
+                RemnaJsonContext.Default.RemnaEnvelopeRemnaUsersPage,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            if (!res.Ok)
+                return RemnaResult<List<RemnaUser>>.Fail(res.Error);
+
+            var pageUsers = res.Data?.Users;
+            if (pageUsers is not { Count: > 0 })
+                break;
+
+            users.AddRange(pageUsers);
+
+            if (pageUsers.Count < pageSize || (res.Data.Total > 0 && users.Count >= res.Data.Total))
+                break;
+        }
+
+        return new RemnaResult<List<RemnaUser>>(users, null);
+    }
+
     public static bool AgentConfigured => !string.IsNullOrWhiteSpace(Global.Vars.Cfg.ragentToken);
 
     public Task<RemnaResult<RemnaScan>> ScanAsync(RemnaNode node, string current, CancellationToken cancellationToken = default)

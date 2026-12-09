@@ -11,6 +11,9 @@ public sealed class RemnaWatchService
     public const string AgentName = "R-AGENT";
     public const int FailThreshold = 2;
     public const string DefaultMaintenance = "плановые работы";
+    public const double DiskWarningFreePercent = 10.0;
+    public const double DiskRecoverFreePercent = 15.0;
+    public static readonly TimeSpan DiskCheckInterval = TimeSpan.FromHours(24);
 
     private sealed class Down
     {
@@ -25,6 +28,7 @@ public sealed class RemnaWatchService
     private readonly Dictionary<string, Down> _nodes = new();
     private readonly Dictionary<string, Down> _apis = new();
     private readonly Dictionary<string, Down> _ports = new();
+    private DateTimeOffset _lastDiskCheckUtc = DateTimeOffset.MinValue;
     private CancellationTokenSource _cts;
     private Task _loop = Task.CompletedTask;
 
@@ -113,6 +117,14 @@ public sealed class RemnaWatchService
                 try { await CheckPortsAsync(servers, cancellationToken); }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception ex) { await LoggingService.LogErrorAsync("REMNA", $"{Name}: ошибка проверки клиентских портов", ex); }
+
+                if (RemnaService.AgentConfigured && DateTimeOffset.UtcNow - _lastDiskCheckUtc >= DiskCheckInterval)
+                {
+                    _lastDiskCheckUtc = DateTimeOffset.UtcNow;
+                    try { await CheckDisksAsync(servers, cancellationToken); }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                    catch (Exception ex) { await LoggingService.LogErrorAsync("REMNA", $"{Name}: ошибка проверки дисков нод", ex); }
+                }
             }
             while (await timer.WaitForNextTickAsync(cancellationToken));
         }
@@ -156,6 +168,16 @@ public sealed class RemnaWatchService
 
             if (node.IsDisabled || node.IsConnected)
             {
+                if (node.IsConnected && !string.IsNullOrWhiteSpace(node.Versions?.Xray))
+                {
+                    var xray = node.Versions.Xray.Trim();
+                    var previousXray = await _store.TrackXrayVersionAsync(key, xray);
+                    if (previousXray is not null)
+                        await AlertAsync($"⚙️ {node.DisplayName}: версия Xray изменена", server,
+                            address: node.Address,
+                            detail: $"xray {previousXray} -> {xray}");
+                }
+
                 var incident = await _store.CloseIncidentAsync(server, node.Uuid, now);
                 var downtime = $"простой {Utils.Time.FormatAge(now - (incident?.Start ?? state?.Since ?? now))}";
                 if (state is { Alerted: true } || incident is not null)
@@ -250,6 +272,45 @@ public sealed class RemnaWatchService
             await _store.OpenIncidentAsync(new RemnaIncident { Server = target.Server.Url, Uuid = incidentId, Node = $"порт {target.Label}", Message = result.Error, Start = down.Since });
             await AlertAsync($"🔐 {target.Label} недоступен клиентам", target.Server,
                 detail: $"{where}\n⚠️ {result.Error}", sinceLabel: "с", since: down.Since);
+        }
+    }
+
+    private async Task CheckDisksAsync(List<RemnaServerNodes> servers, CancellationToken cancellationToken)
+    {
+        var nodes = servers.Refs().Where(n => n.Node.IsConnected && !n.Node.IsDisabled).ToList();
+        if (nodes.Count == 0)
+            return;
+
+        using var gate = new SemaphoreSlim(4);
+        var checks = await Task.WhenAll(nodes.Select(async item =>
+        {
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try { return (Item: item, Health: await _remna.AgentHealthAsync(item.Node, cancellationToken).ConfigureAwait(false)); }
+            finally { gate.Release(); }
+        })).ConfigureAwait(false);
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var (item, health) in checks)
+        {
+            if (!health.Ok || health.Data?.Disk is not { Total: > 0 } disk)
+                continue;
+
+            var freePct = disk.Free / disk.Total * 100.0;
+            var key = $"{item.Server.Url}|{item.Node.Uuid}";
+
+            if (freePct < DiskWarningFreePercent)
+            {
+                if (await _store.MarkDiskAlertAsync(key, now, DiskCheckInterval))
+                    await AlertAsync($"💾 {item.Node.DisplayName}: мало места на диске", item.Server,
+                        address: item.Node.Address,
+                        detail: $"свободно {Utils.Text.Bytes(disk.Free)} из {Utils.Text.Bytes(disk.Total)} ({freePct:0.#}%)");
+            }
+            else if (freePct >= DiskRecoverFreePercent)
+            {
+                if (await _store.ClearDiskAlertAsync(key))
+                    await AlertAsync($"✅ {item.Node.DisplayName}: место на диске в норме", item.Server,
+                        detail: $"свободно {Utils.Text.Bytes(disk.Free)} из {Utils.Text.Bytes(disk.Total)} ({freePct:0.#}%)");
+            }
         }
     }
 

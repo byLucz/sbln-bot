@@ -49,6 +49,14 @@ public class RemnaCommands : ModuleBase<SocketCommandContext>
     }
 
     [Frontier]
+    [Command("рв топ")]
+    [Alias("ремна топ")]
+    public async Task RemnaTop()
+    {
+        await ReplyAsync(embed: await RemnaPanelBuilder.BuildTopAsync(_remna));
+    }
+
+    [Frontier]
     [Discord.Commands.RequireOwner(ErrorMessage = "недостаточно прав")]
     [Command("рв тех")]
     [Alias("ремна тех")]
@@ -89,7 +97,7 @@ public class RemnaCommands : ModuleBase<SocketCommandContext>
 
     [Frontier]
     [Command("рв тспу")]
-    [Alias("ремна тспу", "рв чебур", "ремна чебур")]
+    [Alias("ремна тспу")]
     public async Task RemnaTspu([Remainder] string target = null)
     {
         if (!RemnaService.AgentConfigured)
@@ -199,6 +207,14 @@ public class RemnaInteractions : InteractionModuleBase<IInteractionContext>
     {
         await DeferAsync(ephemeral: true);
         await FollowupAsync(embed: await RemnaPanelBuilder.BuildDiagnosticsAsync(_remna, _store), ephemeral: true);
+    }
+
+    [RequireDevAccessInteraction]
+    [ComponentInteraction("remna_top")]
+    public async Task Top()
+    {
+        await DeferAsync(ephemeral: true);
+        await FollowupAsync(embed: await RemnaPanelBuilder.BuildTopAsync(_remna), ephemeral: true);
     }
 
     [RequireDevAccessInteraction]
