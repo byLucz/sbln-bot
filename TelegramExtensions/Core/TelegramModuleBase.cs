@@ -33,5 +33,11 @@ public abstract class TelegramModuleBase
         {
             return false;
         }
+        catch (ApiRequestException ex) when (ex.ErrorCode == 400 &&
+            ex.Message.Contains("INPUT_MEDIA_WIDGET_NOT_ALLOWED", StringComparison.OrdinalIgnoreCase))
+        {
+            await ReplyAsync("Telegram пока не включил HTML-виджеты для ботов 😕").ConfigureAwait(false);
+            return true;
+        }
     }
 }
