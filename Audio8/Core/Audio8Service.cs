@@ -1968,6 +1968,10 @@ namespace sblngavnav6.Audio8
             if (voiceChannel is null)
                 return guildConnected ? Audio8RestoreResult.Skipped : Audio8RestoreResult.Retry;
 
+            if (GetPlayer(snapshot.GuildId) is { State: not PlayerState.Destroyed } existing
+                && (existing.CurrentTrack is not null || !existing.Queue.IsEmpty))
+                return Audio8RestoreResult.Skipped;
+
             var player = await JoinAsync(voiceChannel, snapshot.TextChannelId, cancellationToken).ConfigureAwait(false);
             player.RestoreSessionStats(snapshot.SessionTracks, snapshot.SessionListenedMs);
             player.SilentMode = true;
