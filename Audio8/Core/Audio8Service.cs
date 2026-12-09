@@ -62,7 +62,7 @@ namespace sblngavnav6.Audio8
         private CancellationTokenSource _cleanupCts;
         private Task _cleanupTask = Task.CompletedTask;
         private readonly Lock _captureCacheLock = new();
-        private (int LiveKey, Audio8State State)? _cachedIdleState;
+        private (long SettingsVersion, int LiveKey, Audio8State State)? _cachedIdleState;
         private int _disposed;
         private long _settingsVersion;
         private long _capturedStateSeq;
@@ -1598,47 +1598,48 @@ namespace sblngavnav6.Audio8
         internal Task<Audio8State> CaptureStateAsync(CancellationToken cancellationToken = default) =>
             CaptureStateAsync(cancellationToken, force: false);
 
-        internal async Task<Audio8State> CaptureStateAsync(CancellationToken cancellationToken, bool force)
+        internal Task<Audio8State> CaptureStateAsync(CancellationToken cancellationToken, bool force) =>
+            CaptureStateCoreAsync(CaptureSnapshotsAsync, cancellationToken, force);
+
+        internal async Task<Audio8State> CaptureStateCoreAsync(
+            Func<CancellationToken, Task<List<Audio8GuildSnapshot>>> captureSnapshots,
+            CancellationToken cancellationToken,
+            bool force)
         {
             if (!force && TryGetCachedIdleState(out var cached))
                 return cached;
 
-            var anyPlaying = HasAnyPlayingPlayer();
+            var idleBefore = TryComputeIdleKey(out var beforeSettingsVersion, out var beforeKey, out var allIdleBefore) && allIdleBefore;
             var state = new Audio8State
             {
                 Guilds = CaptureGuildSettings(),
-                Players = await CaptureSnapshotsAsync(cancellationToken).ConfigureAwait(false),
+                Players = await captureSnapshots(cancellationToken).ConfigureAwait(false),
                 StateVersion = Interlocked.Increment(ref _capturedStateSeq)
             };
 
+            var idleAfter = TryComputeIdleKey(out var afterSettingsVersion, out var afterKey, out var allIdleAfter) && allIdleAfter;
+
             lock (_captureCacheLock)
             {
-                if (!anyPlaying && !HasAnyPlayingPlayer() && TryComputeIdleKey(out var liveKey, out var stillIdle) && stillIdle)
-                    _cachedIdleState = (liveKey, state);
+                if (idleBefore
+                    && idleAfter
+                    && beforeSettingsVersion == afterSettingsVersion
+                    && beforeKey == afterKey)
+                {
+                    _cachedIdleState = (afterSettingsVersion, afterKey, state);
+                }
                 else
+                {
                     _cachedIdleState = null;
+                }
             }
 
             return state;
         }
 
-        private bool HasAnyPlayingPlayer()
-        {
-            foreach (var player in _audio.Players.Players.OfType<Audio8Player>())
-            {
-                if (player.VoiceChannelId == 0 || player.State is PlayerState.Destroyed || player.SilentMode)
-                    continue;
-
-                if (!player.IsPaused && player.State is not PlayerState.Paused && player.CurrentTrack is not null)
-                    return true;
-            }
-
-            return false;
-        }
-
         private bool TryGetCachedIdleState(out Audio8State cachedState)
         {
-            if (!TryComputeIdleKey(out var liveKey, out var allIdle) || !allIdle)
+            if (!TryComputeIdleKey(out var settingsVersion, out var liveKey, out var allIdle) || !allIdle)
             {
                 cachedState = null;
                 return false;
@@ -1646,7 +1647,9 @@ namespace sblngavnav6.Audio8
 
             lock (_captureCacheLock)
             {
-                if (_cachedIdleState is { } cached && cached.LiveKey == liveKey)
+                if (_cachedIdleState is { } cached
+                    && cached.SettingsVersion == settingsVersion
+                    && cached.LiveKey == liveKey)
                 {
                     cachedState = cached.State;
                     return true;
@@ -1657,50 +1660,54 @@ namespace sblngavnav6.Audio8
             return false;
         }
 
-        private bool TryComputeIdleKey(out int liveKey, out bool allIdle)
+        private bool TryComputeIdleKey(out long settingsVersion, out int liveKey, out bool allIdle)
         {
+            settingsVersion = Volatile.Read(ref _settingsVersion);
             var playersXor = 0;
             var playersSum = 0;
             var playerCount = 0;
 
-            foreach (var player in _audio.Players.Players.OfType<Audio8Player>())
+            if (_audio is not null)
             {
-                if (player.VoiceChannelId == 0 || player.State is PlayerState.Destroyed)
-                    continue;
-
-                var isPaused = player.IsPaused || player.State is PlayerState.Paused;
-                if (!isPaused && player.CurrentTrack is not null)
+                foreach (var player in _audio.Players.Players.OfType<Audio8Player>())
                 {
-                    liveKey = 0;
-                    allIdle = false;
-                    return false;
-                }
+                    if (player.VoiceChannelId == 0 || player.State is PlayerState.Destroyed)
+                        continue;
 
-                playerCount++;
-                var h = new HashCode();
-                h.Add(player.GuildId);
-                h.Add(player.VoiceChannelId);
-                h.Add(player.TextChannelId);
-                h.Add(player.CurrentTrack?.Identifier);
-                h.Add(isPaused);
-                h.Add(player.State);
-                h.Add(player.SilentMode);
-                h.Add(player.Queue.Count);
-                h.Add(player.RepeatMode);
-                h.Add(player.AutoplayEnabled);
-                h.Add(player.Volume);
-                h.Add(player.BassBoostLevel);
-                h.Add(player.FilterPreset);
-                h.Add(player.NowPlayingMessage?.Id ?? 0);
-                h.Add(player.StateVersion);
-                h.Add(_states.IsVoteRunning(player.GuildId));
-                var code = h.ToHashCode();
-                playersXor ^= code;
-                playersSum += code;
+                    var isPaused = player.IsPaused || player.State is PlayerState.Paused;
+                    if (!isPaused && player.CurrentTrack is not null)
+                    {
+                        liveKey = 0;
+                        allIdle = false;
+                        return false;
+                    }
+
+                    playerCount++;
+                    var h = new HashCode();
+                    h.Add(player.GuildId);
+                    h.Add(player.VoiceChannelId);
+                    h.Add(player.TextChannelId);
+                    h.Add(player.CurrentTrack?.Identifier);
+                    h.Add(isPaused);
+                    h.Add(player.State);
+                    h.Add(player.SilentMode);
+                    h.Add(player.Queue.Count);
+                    h.Add(player.RepeatMode);
+                    h.Add(player.AutoplayEnabled);
+                    h.Add(player.Volume);
+                    h.Add(player.BassBoostLevel);
+                    h.Add(player.FilterPreset);
+                    h.Add(player.NowPlayingMessage?.Id ?? 0);
+                    h.Add(player.StateVersion);
+                    h.Add(_states.IsVoteRunning(player.GuildId));
+                    var code = h.ToHashCode();
+                    playersXor ^= code;
+                    playersSum += code;
+                }
             }
 
             allIdle = true;
-            liveKey = HashCode.Combine(Volatile.Read(ref _settingsVersion), playerCount, playersXor, playersSum);
+            liveKey = HashCode.Combine(settingsVersion, playerCount, playersXor, playersSum);
             return true;
         }
 
