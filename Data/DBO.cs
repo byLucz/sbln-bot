@@ -299,6 +299,12 @@ namespace sblngavnav6.Data
                 null,
                 value => value?.ToString()?.Trim());
 
+        public static async Task<IReadOnlyList<string>> GetAllEmotesAsync() =>
+            await RowsAsync(
+                "SELECT raw_line FROM emotes WHERE raw_line IS NOT NULL AND TRIM(raw_line) <> ''",
+                null,
+                reader => reader.GetString(0).Trim()).ConfigureAwait(false);
+
         private static readonly object _bookCacheLock = new();
         private static bool _hasBookCache;
         private static (int id, string title, string authors, string image, DateTime selectedDate, string suggestedBy) _bookCache;

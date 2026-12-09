@@ -1,7 +1,8 @@
 using sblngavnav6.Data;
+using sblngavnav6.Services;
 using sblngavnav6.TelegramExtensions.Core;
 
-namespace sblngavnav6.Services
+namespace sblngavnav6.Services.Telegram
 {
     internal sealed class TelegramHelpSource : ITelegramHelpSource
     {

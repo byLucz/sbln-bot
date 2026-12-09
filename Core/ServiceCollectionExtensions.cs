@@ -12,6 +12,7 @@ using sblngavnav6.PPM;
 using sblngavnav6.Ragent;
 using sblngavnav6.Remna;
 using sblngavnav6.Services;
+using sblngavnav6.Services.Telegram;
 using sblngavnav6.Services.Twitch;
 using sblngavnav6.TelegramExtensions;
 using sblngavnav6.TelegramExtensions.Core;
@@ -77,6 +78,8 @@ namespace sblngavnav6.Core
                 .AddSingleton<BugReportService>()
                 .AddSingleton<RagentClient>()
                 .AddSingleton<ITelegramHelpSource, TelegramHelpSource>()
+                .AddSingleton<ITelegramWeatherSource, TelegramWeatherSource>()
+                .AddSingleton<ITelegramSheffSource, TelegramSheffSource>()
                 .AddTelegramExtensions()
                 .AddFrontier(o =>
                 {

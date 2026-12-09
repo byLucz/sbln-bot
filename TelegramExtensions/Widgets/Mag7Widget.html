@@ -1,0 +1,145 @@
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:13px/1.35 system-ui,-apple-system,sans-serif;color:#eef2ff;background:transparent}
+.box{border-radius:16px;padding:13px;background:radial-gradient(circle at 50% -10%,#253047,#121722 68%,#0c0f17);border:1px solid rgba(255,255,255,.1);box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+.hdr{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
+.ttl{font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#9eb0cc}
+.ctl{display:flex;align-items:center;gap:6px}
+.st{font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(255,255,255,.08);color:#c7d4ea;border:1px solid rgba(255,255,255,.1)}
+.rbtn{width:24px;height:24px;border:0;border-radius:8px;background:rgba(255,255,255,.1);color:#fff;font:700 13px/1 inherit;cursor:pointer}
+.rbtn:active{transform:scale(.92)}
+.vp{position:relative;height:94px;overflow:hidden;border-radius:12px;background:#0a0d14;border:1px solid rgba(255,255,255,.1);box-shadow:inset 0 6px 16px rgba(0,0,0,.65)}
+.vp::before,.vp::after{content:"";position:absolute;top:0;bottom:0;width:44px;z-index:3;pointer-events:none}
+.vp::before{left:0;background:linear-gradient(90deg,#0a0d14,transparent)}
+.vp::after{right:0;background:linear-gradient(270deg,#0a0d14,transparent)}
+.pin{position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;z-index:4;background:linear-gradient(180deg,#ffd86b,#f5a623,#ffd86b);box-shadow:0 0 10px rgba(245,184,46,.85);transition:transform .08s}
+.pin::before,.pin::after{content:"";position:absolute;left:-5px;border-left:6px solid transparent;border-right:6px solid transparent}
+.pin::before{top:0;border-top:7px solid #ffd86b}
+.pin::after{bottom:0;border-bottom:7px solid #ffd86b}
+.pin.tk{transform:scaleY(1.04) scaleX(1.35)}
+.trk{position:absolute;top:8px;left:0;display:flex;gap:6px;will-change:transform}
+.it{width:72px;height:78px;flex:0 0 72px;border-radius:9px;padding:6px 4px 8px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(17,22,33,.95));border:1px solid rgba(255,255,255,.08);border-bottom:3px solid var(--rc);position:relative;overflow:hidden}
+.it::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 40%,var(--rg));opacity:.22;pointer-events:none}
+.it.win{box-shadow:0 0 16px var(--rg)}
+.sp{width:44px;height:44px;border-radius:8px;background-repeat:no-repeat;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px;color:#fff;position:relative;z-index:1}
+.nm{font-size:9.5px;color:#dbe4f3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:64px;position:relative;z-index:1}
+.drop{margin-top:10px;border-radius:12px;padding:10px 12px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);display:flex;align-items:center;gap:12px;min-height:74px;transition:border-color .35s,box-shadow .35s,background .35s}
+.drop.on{background:linear-gradient(135deg,rgba(255,255,255,.09),rgba(17,23,36,.92));border-color:var(--rc);box-shadow:0 0 22px var(--rg)}
+.dpic{width:54px;height:54px;flex:0 0 54px;border-radius:12px;background-color:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);background-repeat:no-repeat;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:22px}
+.dinf{min-width:0;flex:1}
+.badge{display:inline-block;font-size:10px;font-weight:700;padding:2px 7px;border-radius:99px;margin-bottom:4px;background:var(--rg);color:#fff;letter-spacing:.02em}
+.dname{font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dgr{font-size:12px;color:#c2cfe4;margin-top:2px}
+.foot{margin-top:8px;font-size:10.5px;color:#7f90ad;display:flex;justify-content:space-between}
+</style>
+<div class="box">
+  <div class="hdr">
+    <span class="ttl">КЕЙС ШЕФЧИКА</span>
+    <div class="ctl"><span id="st" class="st">ОТКРЫТИЕ...</span><button id="rp" class="rbtn" type="button" title="Повтор">↻</button></div>
+  </div>
+  <div id="vp" class="vp"><div id="pin" class="pin"></div><div id="trk" class="trk"></div></div>
+  <div id="drop" class="drop">
+    <div id="dpic" class="dpic">🎲</div>
+    <div class="dinf">
+      <div id="bdg" class="badge" style="display:none"></div>
+      <div id="dnm" class="dname">крутим кейс...</div>
+      <div id="dgr" class="dgr">какой ты шефчик сегодня?</div>
+    </div>
+  </div>
+  <div class="foot"><span>sbln шефчик</span><span id="cnt"></span></div>
+</div>
+<script>
+const W=window.TelegramWidget,S="__SPRITE__";
+const R=[["Ширпотреб","#b0c3d9"],["Промышленное","#5e98d9"],["Армейское","#4b69ff"],["Запрещённое","#8847ff"],["Засекреченное","#d32ce6"],["Тайное","#eb4b4b"],["★ Легендарное","#ffd700"]];
+const trk=document.getElementById('trk'),vp=document.getElementById('vp'),pin=document.getElementById('pin'),drop=document.getElementById('drop'),dpic=document.getElementById('dpic'),bdg=document.getElementById('bdg'),dnm=document.getElementById('dnm'),dgr=document.getElementById('dgr'),st=document.getElementById('st'),cnt=document.getElementById('cnt');
+let af=0,cur=null,lastTile=-1;
+function paint(el,idx,p,nm,rc){
+  el.textContent='';
+  if(S&&p>0&&idx>=0&&idx<p){
+    el.style.backgroundImage='url("'+S+'")';
+    el.style.backgroundSize=(p*100)+'% 100%';
+    el.style.backgroundPosition=(p>1?(idx*100/(p-1)):0).toFixed(4)+'% 0';
+  }else{
+    el.style.backgroundImage='none';
+    el.style.backgroundColor='rgba(255,255,255,.08)';
+    el.textContent=(nm||'?').slice(0,2).toUpperCase();
+    el.style.color=rc;
+  }
+}
+function rng(seed){let x=(seed|0)||12345;return()=>{x^=x<<13;x^=x>>>17;x^=x<<5;return(x>>>0)/4294967296;};}
+function spin(d){
+  cancelAnimationFrame(af);
+  cur=d;
+  const em=Array.isArray(d.e)&&d.e.length?d.e:[d.n||'sheff'];
+  const p=Math.max(0,d.p|0),winI=30,tot=38,step=78,rnd=rng(d.s||1);
+  const wr=Math.max(0,Math.min(R.length-1,d.r|0));
+  const wRar=R[wr];
+  trk.innerHTML='';
+  drop.className='drop';
+  drop.removeAttribute('style');
+  bdg.style.display='none';
+  st.textContent='ОТКРЫТИЕ...';
+  st.style.color='#c7d4ea';
+  dpic.style.backgroundImage='none';
+  dpic.textContent='🎲';
+  dnm.textContent='крутим кейс...';
+  dgr.textContent='какой ты шефчик сегодня?';
+  cnt.textContent=em.length+' в пуле';
+  let winNode=null;
+  for(let i=0;i<tot;i++){
+    const isWin=i===winI;
+    const ei=isWin?(d.w|0):Math.floor(rnd()*em.length);
+    const rr=isWin?wr:Math.min(R.length-1,Math.floor(Math.pow(rnd(),1.8)*R.length));
+    const rar=R[rr];
+    const tile=document.createElement('div');
+    tile.className='it';
+    tile.style.setProperty('--rc',rar[1]);
+    tile.style.setProperty('--rg',rar[1]);
+    const sp=document.createElement('div');
+    sp.className='sp';
+    const nmText=em[ei]||d.n||'sheff';
+    paint(sp,ei,p,nmText,rar[1]);
+    const nm=document.createElement('div');
+    nm.className='nm';
+    nm.textContent=nmText;
+    tile.appendChild(sp);
+    tile.appendChild(nm);
+    trk.appendChild(tile);
+    if(isWin)winNode=tile;
+  }
+  const vw=vp.clientWidth||300;
+  const jit=(rnd()-.5)*34;
+  const target=winI*step+36-vw/2+jit;
+  const dur=3800;
+  const t0=performance.now();
+  lastTile=-1;
+  function frame(now){
+    const u=Math.min(1,(now-t0)/dur);
+    const e=1-Math.pow(1-u,4);
+    const x=target*e;
+    trk.style.transform='translate3d('+(-x).toFixed(2)+'px,0,0)';
+    const curTile=Math.floor((x+vw/2)/step);
+    if(curTile!==lastTile){
+      lastTile=curTile;
+      pin.classList.add('tk');
+      setTimeout(()=>pin.classList.remove('tk'),55);
+    }
+    if(u<1){af=requestAnimationFrame(frame);return;}
+    if(winNode)winNode.classList.add('win');
+    st.textContent=wRar[0];
+    st.style.color=wRar[1];
+    drop.className='drop on';
+    drop.style.setProperty('--rc',wRar[1]);
+    drop.style.setProperty('--rg',wRar[1]);
+    paint(dpic,d.w|0,p,d.n,wRar[1]);
+    bdg.style.display='inline-block';
+    bdg.textContent=wRar[0];
+    dnm.textContent=d.n||'sheff';
+    dgr.textContent=d.g||'поздравляю!';
+  }
+  af=requestAnimationFrame(frame);
+}
+document.getElementById('rp').onclick=()=>{if(cur)spin(cur);};
+function load(){try{spin(JSON.parse(W.chatData||'{}'));}catch{}}
+if(W){W.onEvent('chatDataChanged',load);load();W.ready();}
+</script>

@@ -44,7 +44,6 @@ internal sealed class CommandHandler(CommandCatalog commands, FrontierOptions op
         context.CancellationToken.ThrowIfCancellationRequested();
         var module = (TelegramModuleBase)context.Services.GetRequiredService(command.ModuleType);
         module.Initialize(context);
-        await command.Execute(module);
-        return true;
+        return await command.Execute(module);
     }
 }
