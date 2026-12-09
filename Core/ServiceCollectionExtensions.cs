@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Interactions;
 using Discord.WebSocket;
 using DiscordTelegramFrontier;
@@ -9,8 +9,10 @@ using sblngavnav6.Common;
 using sblngavnav6.Data;
 using sblngavnav6.GVR;
 using sblngavnav6.PPM;
+using sblngavnav6.Ragent;
 using sblngavnav6.Remna;
 using sblngavnav6.Services;
+using sblngavnav6.Services.Telegram;
 using sblngavnav6.Services.Twitch;
 using sblngavnav6.TelegramExtensions;
 using sblngavnav6.TelegramExtensions.Core;
@@ -34,7 +36,6 @@ namespace sblngavnav6.Core
                     | GatewayIntents.MessageContent
                     | GatewayIntents.GuildVoiceStates
                     | GatewayIntents.GuildEmojis
-                    | GatewayIntents.GuildPresences
                     | GatewayIntents.DirectMessages
             };
 
@@ -73,8 +74,12 @@ namespace sblngavnav6.Core
                 .AddSingleton<PpmServerService>()
                 .AddSingleton<PpmPanels>()
                 .AddSingleton<PpmService>()
-                .AddSingleton<GVRConfig>()
+                .AddSingleton<GVRSettingsStore>()
+                .AddSingleton<BugReportService>()
+                .AddSingleton<RagentClient>()
                 .AddSingleton<ITelegramHelpSource, TelegramHelpSource>()
+                .AddSingleton<ITelegramWeatherSource, TelegramWeatherSource>()
+                .AddSingleton<ITelegramSheffSource, TelegramSheffSource>()
                 .AddTelegramExtensions()
                 .AddFrontier(o =>
                 {
@@ -89,8 +94,8 @@ namespace sblngavnav6.Core
                 })
                 .AddAudio8()
                 .AddHttpClient()
-                .AddHttpClient(CommonUtils.Web.PublicClient)
-                    .ConfigurePrimaryHttpMessageHandler(CommonUtils.Web.PublicHandler)
+                .AddHttpClient(Utils.Web.PublicClient)
+                    .ConfigurePrimaryHttpMessageHandler(Utils.Web.PublicHandler)
                     .Services;
         }
 
@@ -107,8 +112,8 @@ namespace sblngavnav6.Core
         {
             for (var current = ex; current is not null; current = current.InnerException)
             {
-                if (current is ApiRequestException)
-                    return false;
+                if (current is ApiRequestException api)
+                    return api.ErrorCode is >= 500 or 429;
 
                 if (current is RequestException or HttpRequestException or TimeoutException or IOException or SocketException)
                     return true;

@@ -13,9 +13,12 @@ namespace sblngavnav6.Audio8
         private const int CountdownSeconds = 10;
         private const float BackgroundGain = 0.4f;
         private const int MinTtsBytes = 1000;
+        private const int MaxTtsBytes = 2 * 1024 * 1024;
 
         private static readonly WaveFormat TargetFormat = new(SampleRate, 16, Channels);
         private static readonly TimeSpan StaleAudioLifetime = TimeSpan.FromHours(2);
+        private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
+        private static readonly Lazy<float[]> CachedBackground = new(LoadBackground);
 
         public async Task<Audio8VoteAudio> BuildAsync(
             IReadOnlyList<string> items,
@@ -28,25 +31,34 @@ namespace sblngavnav6.Audio8
             CleanupStale(audioDir);
 
             var path = Path.Combine(audioDir, $"vote_{Guid.NewGuid():N}.wav");
-            var background = new BackgroundLoop(LoadBackground());
+            var background = new BackgroundLoop(CachedBackground.Value);
             var announceDuration = TimeSpan.Zero;
 
-            using (var writer = new WaveFileWriter(path, TargetFormat))
+            try
             {
-                announceDuration += await SpeakAsync(writer, "Такие варики").ConfigureAwait(false);
+                await using (var writer = new WaveFileWriter(path, TargetFormat))
+                {
+                    announceDuration += await SpeakAsync(writer, "Такие варики").ConfigureAwait(false);
 
-                for (var i = 0; i < items.Count; i++)
-                    announceDuration += await SpeakAsync(writer, $"Вариант {i + 1}. {items[i]}").ConfigureAwait(false);
+                    for (var i = 0; i < items.Count; i++)
+                        announceDuration += await SpeakAsync(writer, $"Вариант {i + 1}. {items[i]}").ConfigureAwait(false);
 
-                announceDuration += await SpeakAsync(writer, "Голосование началось").ConfigureAwait(false);
+                    announceDuration += await SpeakAsync(writer, "Голосование началось").ConfigureAwait(false);
 
-                WritePcm(background.Take(CountdownSeconds * SampleRate * Channels), writer);
+                    WritePcm(background.Take(CountdownSeconds * SampleRate * Channels), writer);
 
-                var winnerSamples = await FetchTtsSamplesAsync(http, $"Я выбираааю: {winner}", cancellationToken).ConfigureAwait(false);
-                WritePcm(winnerSamples, writer);
+                    var winnerSamples = await FetchTtsSamplesAsync(http, $"Я выбираааю: {winner}", cancellationToken).ConfigureAwait(false);
+                    WritePcm(winnerSamples, writer);
+                }
+
+                return new Audio8VoteAudio(path, announceDuration, TimeSpan.FromSeconds(CountdownSeconds));
             }
-
-            return new Audio8VoteAudio(path, announceDuration, TimeSpan.FromSeconds(CountdownSeconds));
+            catch
+            {
+                try { File.Delete(path); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                throw;
+            }
 
             async Task<TimeSpan> SpeakAsync(WaveFileWriter writer, string text)
             {
@@ -79,7 +91,7 @@ namespace sblngavnav6.Audio8
                 return [];
 
             using var stream = File.OpenRead(path);
-            return ReadAll(DecodeMp3(stream).Provider);
+            return DecodeMp3(stream);
         }
 
         private static string FindCountdown(string audioDir)
@@ -110,45 +122,65 @@ namespace sblngavnav6.Audio8
                       "?voice=Aleksandr&translate=false&silence=0&audio_format=mp3&playback_rate=100" +
                       $"&text={Uri.EscapeDataString(text)}";
 
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(RequestTimeout);
+
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.UserAgent.Add(ProductInfoHeaderValue.Parse("sbln-bot/6.0"));
 
-            using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                var body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
                 throw new HttpRequestException($"FloweryTTS {(int)response.StatusCode}: {body}");
             }
 
-            var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-            if (bytes.Length < MinTtsBytes)
-                throw new InvalidDataException($"TTS слишком мало байт ({bytes.Length})");
+            if (response.Content.Headers.ContentLength > MaxTtsBytes)
+                throw new InvalidDataException($"TTS слишком большой ответ ({response.Content.Headers.ContentLength} байт)");
 
-            using var stream = new MemoryStream(bytes);
-            return ReadAll(DecodeMp3(stream).Provider);
+            await using var responseStream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+            using var mp3Stream = new MemoryStream();
+            var chunk = new byte[8192];
+            int totalRead = 0, readNow;
+            while ((readNow = await responseStream.ReadAsync(chunk, timeoutCts.Token).ConfigureAwait(false)) > 0)
+            {
+                totalRead += readNow;
+                if (totalRead > MaxTtsBytes)
+                    throw new InvalidDataException($"TTS превысил лимит {MaxTtsBytes} байт");
+                mp3Stream.Write(chunk, 0, readNow);
+            }
+
+            if (mp3Stream.Length < MinTtsBytes)
+                throw new InvalidDataException($"TTS слишком мало байт ({mp3Stream.Length})");
+
+            mp3Stream.Position = 0;
+            return DecodeMp3(mp3Stream);
         }
 
-        private static (ISampleProvider Provider, TimeSpan Duration) DecodeMp3(Stream mp3)
+        private sealed class MpegSampleProvider(NLayer.MpegFile mpeg) : ISampleProvider
+        {
+            private readonly float[] _scratch = new float[4096];
+
+            public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(mpeg.SampleRate, mpeg.Channels);
+
+            public int Read(Span<float> buffer)
+            {
+                var take = Math.Min(buffer.Length, _scratch.Length);
+                var read = mpeg.ReadSamples(_scratch, 0, take);
+                if (read > 0)
+                    _scratch.AsSpan(0, read).CopyTo(buffer);
+                return read;
+            }
+        }
+
+        private static float[] DecodeMp3(Stream mp3)
         {
             using var mpeg = new NLayer.MpegFile(mp3);
-
             var sourceRate = mpeg.SampleRate;
             var sourceChannels = mpeg.Channels;
-            var samples = new List<float>(sourceRate * sourceChannels * 6);
-            var buffer = new float[4096];
 
-            int read;
-            while ((read = mpeg.ReadSamples(buffer, 0, buffer.Length)) > 0)
-                samples.AddRange(buffer.AsSpan(0, read));
-
-            var duration = TimeSpan.FromSeconds((double)samples.Count / sourceChannels / sourceRate);
-
-            var raw = new byte[samples.Count * 4];
-            Buffer.BlockCopy(samples.ToArray(), 0, raw, 0, raw.Length);
-
-            var sourceFormat = WaveFormat.CreateIeeeFloatWaveFormat(sourceRate, sourceChannels);
-            ISampleProvider provider = new RawSourceWaveStream(new MemoryStream(raw), sourceFormat).ToSampleProvider();
+            ISampleProvider provider = new MpegSampleProvider(mpeg);
 
             if (sourceRate != SampleRate)
                 provider = new WdlResamplingSampleProvider(provider, SampleRate);
@@ -156,7 +188,18 @@ namespace sblngavnav6.Audio8
             if (sourceChannels == 1)
                 provider = new MonoToStereoSampleProvider(provider);
 
-            return (provider, duration);
+            var decoded = ReadAll(provider);
+            if (sourceChannels <= 2)
+                return decoded;
+
+            var frames = decoded.Length / sourceChannels;
+            var stereo = new float[frames * Channels];
+            for (var f = 0; f < frames; f++)
+            {
+                stereo[f * 2] = decoded[f * sourceChannels];
+                stereo[f * 2 + 1] = decoded[f * sourceChannels + 1];
+            }
+            return stereo;
         }
 
         private static float[] ReadAll(ISampleProvider provider)
@@ -165,7 +208,7 @@ namespace sblngavnav6.Audio8
             var buffer = new float[4096];
 
             int read;
-            while ((read = provider.Read(buffer, 0, buffer.Length)) > 0)
+            while ((read = provider.Read(buffer)) > 0)
                 samples.AddRange(buffer.AsSpan(0, read));
 
             return samples.ToArray();

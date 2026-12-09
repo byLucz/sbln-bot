@@ -190,6 +190,9 @@ public class StatusInteractions : InteractionModuleBase<SocketInteractionContext
     [ComponentInteraction("stsel:*")]
     public async Task Select(string field, string[] values)
     {
+        var component = (SocketMessageComponent)Context.Interaction;
+        await component.DeferAsync();
+
         var current = await DataBase.GetLastStatus();
         var value = values is { Length: > 0 } ? values[0] : null;
 
@@ -200,7 +203,7 @@ public class StatusInteractions : InteractionModuleBase<SocketInteractionContext
             _ => current
         };
 
-        await UpdateAsync((SocketMessageComponent)Context.Interaction, next, newRecord: false);
+        await UpdateAsync(component, next, newRecord: false);
     }
 
     [RequireOwnerInteraction]
@@ -210,7 +213,7 @@ public class StatusInteractions : InteractionModuleBase<SocketInteractionContext
         var current = await DataBase.GetLastStatus();
         await Context.Interaction.RespondWithModalAsync("stmodal", new StatusModal
         {
-            Text = string.IsNullOrWhiteSpace(current.Text) ? null : CommonUtils.Text.Truncate(current.Text, StatusPanel.MaxText),
+            Text = string.IsNullOrWhiteSpace(current.Text) ? null : Utils.Text.Truncate(current.Text, StatusPanel.MaxText),
             Link = string.IsNullOrWhiteSpace(current.Link) ? null : current.Link
         });
     }
@@ -219,9 +222,12 @@ public class StatusInteractions : InteractionModuleBase<SocketInteractionContext
     [ModalInteraction("stmodal")]
     public async Task Save(StatusModal modal)
     {
+        var socketModal = (SocketModal)Context.Interaction;
+        await socketModal.DeferAsync();
+
         var current = await DataBase.GetLastStatus();
         var next = current with { Text = modal.Text?.Trim() ?? "", Link = modal.Link?.Trim() ?? "" };
-        await UpdateAsync((SocketModal)Context.Interaction, next, newRecord: next.Text != current.Text || next.Link != current.Link);
+        await UpdateAsync(socketModal, next, newRecord: next.Text != current.Text || next.Link != current.Link);
     }
 
     private async Task UpdateAsync(IDiscordInteraction interaction, BotStatus next, bool newRecord)
@@ -235,7 +241,9 @@ public class StatusInteractions : InteractionModuleBase<SocketInteractionContext
             message.Components = components;
         };
 
-        if (interaction is SocketModal modal)
+        if (interaction.HasResponded)
+            await interaction.ModifyOriginalResponseAsync(update);
+        else if (interaction is SocketModal modal)
             await modal.UpdateAsync(update);
         else
             await ((SocketMessageComponent)interaction).UpdateAsync(update);

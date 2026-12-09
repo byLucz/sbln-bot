@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using DiscordTelegramFrontier;
 using sblngavnav6.Common;
@@ -6,11 +6,10 @@ using sblngavnav6.Data;
 using sblngavnav6.Services;
 using System.Globalization;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using static sblngavnav6.Common.CommonUtils.Chat;
+using static sblngavnav6.Common.Utils.Chat;
 using static sblngavnav6.Data.DataRoots;
 
 namespace sblngavnav6.Commands;
@@ -20,15 +19,33 @@ public class ApiCommands : ModuleBase<SocketCommandContext>
     private const string CatApiUrl = "https://api.thecatapi.com/v1/images/search?format=json";
     private const string BitfinexApiUrl = "https://api-pub.bitfinex.com/v2/tickers?symbols=tBTCUSD,tETHUSD,tSOLUSD,tTONUSD";
     private const string CurrencyApiUrl = "https://www.cbr-xml-daily.ru/latest.js";
+    private const string JokeApiUrl = "https://rzhunemogu.ru/api/randjson?CType=";
     private const string ApexMapsUrl = "https://api.apexlegendsstatus.com/maprotation?version=2";
 
     private static readonly Regex JokeRegex =
         new(@"""content""\s*:\s*""(?<joke>.*?)""", RegexOptions.Singleline | RegexOptions.Compiled);
 
+    private static readonly (string Id, int Category, string Name)[] JokeCategories =
+    [
+        ("1", 1, "Анекдоты"),
+        ("2", 2, "Смешные рассказы"),
+        ("3", 3, "Стишки"),
+        ("4", 4, "Афоризмы"),
+        ("5", 5, "Интернет-приколы"),
+        ("6", 6, "Тосты"),
+        ("7", 7, "Почитать на досуге"),
+        ("8", 8, "Статусы"),
+        ("9", 11, "Пошлые анекдоты (18+)"),
+        ("10", 12, "Пошлые рассказы (18+)"),
+        ("11", 13, "Пошлые стишки (18+)"),
+        ("12", 14, "Пошлые афоризмы (18+)"),
+        ("13", 15, "Пошлые приколы (18+)"),
+        ("14", 16, "Пошлые тосты (18+)"),
+        ("15", 18, "Пошлые статусы (18+)")
+    ];
+
 
     private readonly HttpClient _http;
-
-    static ApiCommands() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
     public ApiCommands(IHttpClientFactory httpClientFactory)
     {
@@ -208,18 +225,11 @@ public class ApiCommands : ModuleBase<SocketCommandContext>
         const string author = "sbln шутки 😂";
         const string footer = "powered by rzhunemogu.ru";
 
-        (string Id, int Category, string Name)[] categories =
-        [
-            ("1", 11, "Анекдоты"),
-            ("2", 12, "Рассказы"),
-            ("3", 13, "Стишки")
-        ];
-
-        var picked = categories.FirstOrDefault(item => item.Id == category);
+        var picked = JokeCategories.FirstOrDefault(item => item.Id == category);
 
         if (picked.Id is null)
         {
-            var menu = string.Join("\n", categories.Select(item => $" {item.Id} - {item.Name}"));
+            var menu = string.Join("\n", JokeCategories.Select(item => $" {item.Id} - {item.Name}"));
             var header = category is null ? "Выберите категорию" : "Выберите категорию (ТОЛЬКО ИЗ СПИСКА!)";
 
             await ReplyAsync(embed: EmbedHandler.Authored(author, $"{header}\n{menu}", Color.Orange, footer));
@@ -290,7 +300,7 @@ public class ApiCommands : ModuleBase<SocketCommandContext>
             var line = $"**{map}**";
 
             if (current["end"] is JsonValue endValue && endValue.TryGetValue<long>(out var end) && end > now)
-                line += $", ещё {CommonUtils.Time.FormatAge(TimeSpan.FromSeconds(end - now))}";
+                line += $", ещё {Utils.Time.FormatAge(TimeSpan.FromSeconds(end - now))}";
 
             if (next?["map"] is JsonValue nextValue && nextValue.TryGetValue<string>(out var nextMap))
                 line += $"\nдальше: {(next["eventName"] is JsonValue nextEvent && nextEvent.TryGetValue<string>(out var nextName) ? $"{nextName}: {nextMap}" : nextMap)}";
@@ -332,23 +342,14 @@ public class ApiCommands : ModuleBase<SocketCommandContext>
         {
             try
             {
-                using var response = await _http.GetAsync($"http://rzhunemogu.ru/RandJSON.aspx?CType={categoryId}");
+                using var response = await _http.GetAsync($"{JokeApiUrl}{categoryId}");
                 response.EnsureSuccessStatusCode();
 
-                var bytes = await response.Content.ReadAsByteArrayAsync();
-                var body = Encoding.GetEncoding(1251).GetString(bytes);
-
-                var start = body.IndexOf('{', StringComparison.Ordinal);
-                var end = body.LastIndexOf('}');
-
-                if (start == -1 || end <= start)
-                    throw new InvalidOperationException("ответ без json");
-
-                var payload = body[start..(end + 1)];
+                var body = await response.Content.ReadAsStringAsync();
                 string joke;
 
-                try { joke = JsonNode.Parse(payload)?["content"]?.ToString(); }
-                catch (JsonException) { joke = JokeRegex.Match(payload) is { Success: true } hit ? hit.Groups["joke"].Value : null; }
+                try { joke = JsonNode.Parse(body)?["content"]?.GetValue<string>()?.Trim(); }
+                catch (JsonException) { joke = JokeRegex.Match(body) is { Success: true } hit ? hit.Groups["joke"].Value.Trim() : null; }
 
                 if (!string.IsNullOrWhiteSpace(joke))
                     return joke;

@@ -1,11 +1,11 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using sblngavnav6.Common;
 using sblngavnav6.Core;
 using sblngavnav6.Data;
 using sblngavnav6.Services.Twitch;
 using sblngavnav6.TwitchService;
-using static sblngavnav6.Common.CommonUtils.Text;
+using static sblngavnav6.Common.Utils.Text;
 
 namespace sblngavnav6.Commands.Twitch
 {
@@ -110,10 +110,10 @@ namespace sblngavnav6.Commands.Twitch
 
         private async Task<bool> DisabledAsync()
         {
-            if (Global.Vars.Cfg.streamsEnabled)
+            if (Global.Vars.Cfg.twitchEnabled)
                 return false;
 
-            await FailAsync("модуль твича выключен, включается в конфиге: `System:StreamsEnabled`");
+            await FailAsync("модуль твича выключен, включается в конфиге: `System:TwitchEnabled`");
             return true;
         }
 

@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.WebSocket;
 using DiscordTelegramFrontier;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,7 +11,7 @@ using sblngavnav6.Remna;
 using sblngavnav6.Services;
 using sblngavnav6.TwitchService;
 using System.Runtime.InteropServices;
-using static sblngavnav6.Common.CommonUtils.Time;
+using static sblngavnav6.Common.Utils.Time;
 
 namespace sblngavnav6.Core
 {
@@ -35,6 +35,7 @@ namespace sblngavnav6.Core
         private Task _frontierTask = Task.CompletedTask;
         private CancellationTokenSource _readyGraceCts;
         private bool _started;
+        private volatile bool _stopping;
         private int _running;
 
         private static readonly TimeSpan ReadyGrace = TimeSpan.FromSeconds(45);
@@ -47,8 +48,10 @@ namespace sblngavnav6.Core
                 throw new InvalidOperationException("DiscordService уже запущен");
 
             using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var shutdownDone = new ManualResetEventSlim(false);
             void Cancel()
             {
+                _stopping = true;
                 try { stopping.Cancel(); }
                 catch (ObjectDisposedException) { }
                 catch (AggregateException ex) { Console.Error.WriteLine($"Ошибка отмены фоновых задач: {ex}"); }
@@ -58,7 +61,11 @@ namespace sblngavnav6.Core
                 args.Cancel = true;
                 Cancel();
             }
-            void OnProcessExit(object sender, EventArgs args) => Cancel();
+            void OnProcessExit(object sender, EventArgs args)
+            {
+                Cancel();
+                shutdownDone.Wait(TimeSpan.FromSeconds(25));
+            }
 
             using var sigterm = OperatingSystem.IsWindows() ? null : PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
             {
@@ -81,7 +88,6 @@ namespace sblngavnav6.Core
                 _client.Log += LogAsync;
                 _client.Ready += OnReadyAsync;
                 _client.Disconnected += OnDisconnectedAsync;
-                _client.PresenceUpdated += OnPresenceUpdatedAsync;
                 _client.Connected += OnConnectedAsync;
 
                 _commandHandler = _services.GetRequiredService<CommandHandler>();
@@ -96,7 +102,7 @@ namespace sblngavnav6.Core
 
                 await _commandHandler.InitializeAsync();
                 await _interHandler.InitializeAsync();
-                if (Global.Vars.Cfg.streamsEnabled)
+                if (Global.Vars.Cfg.twitchEnabled)
                 {
                     await DataBase.DownloadStreamers();
                     _streams = _services.GetRequiredService<StreamMonoService>();
@@ -115,10 +121,10 @@ namespace sblngavnav6.Core
                 try
                 {
                     var gvrDb = _services.GetRequiredService<GVRDb>();
-                    var gvrConfig = _services.GetRequiredService<GVRConfig>();
+                    var gvrSettings = _services.GetRequiredService<GVRSettingsStore>();
 
-                    if (await gvrDb.LoadSettingsAsync(gvrConfig, stopping.Token))
-                        _commandHandler.UpdateTimerInterval(gvrConfig.IntervalMs);
+                    gvrSettings.LoadAll(await gvrDb.LoadAllSettingsAsync(stopping.Token));
+                    _commandHandler.SyncAllSchedules();
                 }
                 catch (OperationCanceledException) when (stopping.IsCancellationRequested) { throw; }
                 catch (Exception ex) { await LoggingService.LogErrorAsync("EXSRV", "Не удалось загрузить настройки говорилки", ex); }
@@ -167,6 +173,7 @@ namespace sblngavnav6.Core
                 {
                     Console.CancelKeyPress -= OnCancelKeyPress;
                     AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
+                    shutdownDone.Set();
                 }
             }
         }
@@ -181,7 +188,6 @@ namespace sblngavnav6.Core
                 {
                     _client.Ready -= OnReadyAsync;
                     _client.Disconnected -= OnDisconnectedAsync;
-                    _client.PresenceUpdated -= OnPresenceUpdatedAsync;
                     _client.Connected -= OnConnectedAsync;
                 }
 
@@ -195,11 +201,14 @@ namespace sblngavnav6.Core
             {
                 if (_services != null)
                     await ShutdownStepAsync("Контейнер сервисов", () => _services.DisposeAsync().AsTask());
+
+                await LoggingService.FlushAsync(TimeSpan.FromSeconds(3));
             }
         }
 
         private async Task KeepFrontierAsync(CancellationToken cancellationToken)
         {
+            using var _ = cancellationToken.Register(_frontier.Stop);
             var since = DateTimeOffset.UtcNow;
             var reported = DateTimeOffset.MinValue;
             var attempt = 0;
@@ -318,31 +327,29 @@ namespace sblngavnav6.Core
 
         private void ScheduleNotReady()
         {
-            CancelNotReady();
-
             var cts = new CancellationTokenSource();
-            _readyGraceCts = cts;
+            var token = cts.Token;
+            DisposeGraceCts(Interlocked.Exchange(ref _readyGraceCts, cts));
 
             _ = Task.Run(async () =>
             {
-                try { await Task.Delay(ReadyGrace, cts.Token).ConfigureAwait(false); }
+                try { await Task.Delay(ReadyGrace, token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return; }
 
                 lock (_readyLock) SetReady(false);
             });
         }
 
-        private void CancelNotReady()
+        private void CancelNotReady() => DisposeGraceCts(Interlocked.Exchange(ref _readyGraceCts, null));
+
+        private static void DisposeGraceCts(CancellationTokenSource cts)
         {
-            var cts = Interlocked.Exchange(ref _readyGraceCts, null);
             if (cts is null) return;
 
             try { cts.Cancel(); }
             catch (ObjectDisposedException) { }
             cts.Dispose();
         }
-
-        private Task OnPresenceUpdatedAsync(SocketUser user, SocketPresence before, SocketPresence after) => Task.CompletedTask;
 
         private void SetReady(bool value)
         {
@@ -358,7 +365,9 @@ namespace sblngavnav6.Core
             }
         }
 
-        private static Task LogAsync(LogMessage log)
-            => LoggingService.LogDiscordAsync(log);
+        private Task LogAsync(LogMessage log)
+            => _stopping && log.Exception is OperationCanceledException
+                ? Task.CompletedTask
+                : LoggingService.LogDiscordAsync(log);
     }
 }

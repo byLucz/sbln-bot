@@ -4,12 +4,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>sblngavnav6.TelegramExtensions</RootNamespace>
-    <ExtensionsMinor>4</ExtensionsMinor>
+    <ExtensionsMinor>5</ExtensionsMinor>
     <ExtensionsVersion>$(SblnVersion.Split('.')[0]).$(ExtensionsMinor)</ExtensionsVersion>
     <Version>$(ExtensionsVersion).0</Version>
     <InformationalVersion>$(ExtensionsVersion)</InformationalVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\external\DTF\DTF.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Widgets\WeatherWidget.html" LogicalName="sblngavnav6.TelegramExtensions.WeatherWidget.html" />
+    <EmbeddedResource Include="Widgets\Mag7Widget.html" LogicalName="sblngavnav6.TelegramExtensions.Mag7Widget.html" />
   </ItemGroup>
 </Project>

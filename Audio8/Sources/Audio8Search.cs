@@ -1,6 +1,7 @@
-﻿using Discord;
+using Discord;
 using Lavalink4NET.Rest.Entities.Tracks;
 using Lavalink4NET.Tracks;
+using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
@@ -37,10 +38,14 @@ namespace sblngavnav6.Audio8
             }
 
             var rawText = Audio8Query.StripPrefix(normalizedQuery);
+            var failedSource = normalizedQuery.StartsWith(Prefixes.YouTube, StringComparison.OrdinalIgnoreCase) ? "youtube"
+                : normalizedQuery.StartsWith(Prefixes.SoundCloud, StringComparison.OrdinalIgnoreCase) ? "soundcloud"
+                : normalizedQuery.StartsWith(Prefixes.Spotify, StringComparison.OrdinalIgnoreCase) ? "spotify"
+                : null;
 
             if (!string.IsNullOrWhiteSpace(rawText))
             {
-                var picks = await CollectPicksAsync(rawText, cancellationToken).ConfigureAwait(false);
+                var picks = await CollectPicksAsync(rawText, failedSource, cancellationToken).ConfigureAwait(false);
 
                 if (await PresentAsync(guildId, channel, requestedByUserId, picks, "бро, там не нашел, но есть интересное здесь:").ConfigureAwait(false))
                     return true;
@@ -67,7 +72,7 @@ namespace sblngavnav6.Audio8
             if (string.IsNullOrWhiteSpace(rawText))
                 return false;
 
-            var picks = await CollectPicksAsync(rawText, cancellationToken).ConfigureAwait(false);
+            var picks = await CollectPicksAsync(rawText, failed.SourceName, cancellationToken).ConfigureAwait(false);
             var failedKey = Audio8Service.TrackKey(failed);
 
             picks.RemoveAll(track => Audio8Service.TrackKey(track) == failedKey);
@@ -97,22 +102,31 @@ namespace sblngavnav6.Audio8
         private static string FailureReason(TrackLoadResult result) =>
             Audio8Embeds.DescribeFailure(result.Exception?.Message);
 
-        private async Task<List<LavalinkTrack>> CollectPicksAsync(string rawText, CancellationToken cancellationToken)
+        private async Task<List<LavalinkTrack>> CollectPicksAsync(string rawText, string failedSource, CancellationToken cancellationToken)
         {
-            var picks = new List<LavalinkTrack>(Audio8Constants.MaxSearchPicks);
+            var picks = new List<LavalinkTrack>(Limits.MaxSearchPicks);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            var sources = Audio8Query.Fallbacks
-                .Select(fallback => _service.LoadFirstAsync(fallback.Prefix + rawText, cancellationToken));
+            var normalizedFailed = failedSource?.Trim().ToLowerInvariant();
+            IEnumerable<string> prefixes = normalizedFailed switch
+            {
+                "spotify" => [Prefixes.SoundCloud, Prefixes.YouTube],
+                "youtube" => [Prefixes.SoundCloud, Prefixes.Spotify],
+                "soundcloud" => [Prefixes.YouTube, Prefixes.Spotify],
+                _ => Audio8Query.Fallbacks.Select(fallback => fallback.Prefix)
+            };
+
+            var sources = prefixes
+                .Select(prefix => _service.LoadFirstAsync(prefix + rawText, cancellationToken));
 
             Absorb(await Task.WhenAll(sources).ConfigureAwait(false));
 
-            if (picks.Count >= Audio8Constants.MaxSearchPicks)
+            if (picks.Count >= Limits.MaxSearchPicks || normalizedFailed == "youtube")
                 return picks;
 
             var variants = Audio8Query.Variants(rawText)
-                .Take(Audio8Constants.MaxSearchVariants)
-                .Select(variant => _service.LoadFirstAsync(Audio8Query.YouTubePrefix + variant, cancellationToken));
+                .Take(Limits.MaxSearchVariants)
+                .Select(variant => _service.LoadFirstAsync(Prefixes.YouTube + variant, cancellationToken));
 
             Absorb(await Task.WhenAll(variants).ConfigureAwait(false));
 
@@ -122,7 +136,7 @@ namespace sblngavnav6.Audio8
             {
                 foreach (var track in found)
                 {
-                    if (picks.Count >= Audio8Constants.MaxSearchPicks)
+                    if (picks.Count >= Limits.MaxSearchPicks)
                         return;
 
                     if (track is not null && seen.Add(Audio8Service.TrackKey(track)))
@@ -141,8 +155,8 @@ namespace sblngavnav6.Audio8
             if (picks.Count == 0)
                 return false;
 
-            if (picks.Count > Audio8Constants.MaxSearchPicks)
-                picks = picks.Take(Audio8Constants.MaxSearchPicks).ToList();
+            if (picks.Count > Limits.MaxSearchPicks)
+                picks = picks.Take(Limits.MaxSearchPicks).ToList();
 
             var message = await _service.SendWithControlsAsync(
                 channel,

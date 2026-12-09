@@ -19,7 +19,7 @@ namespace sblngavnav6.Services
                 Title = "sbln напоминалка👽",
                 Description = message,
                 Color = Color.Teal,
-                Footer = $"поставлена в {placed:HH:mm:ss} / прошло {CommonUtils.Time.FormatTime(delay)}",
+                Footer = $"поставлена в {placed:HH:mm:ss} / прошло {Utils.Time.FormatTime(delay)}",
                 FooterIconUrl = user.GetAvatarUrl()
             });
 

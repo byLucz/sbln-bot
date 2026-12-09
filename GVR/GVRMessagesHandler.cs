@@ -1,21 +1,23 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using Discord.Net;
 using DiscordTelegramFrontier;
 using sblngavnav6.Common;
+using sblngavnav6.Data;
 using sblngavnav6.Images;
 using sblngavnav6.Services;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
-using static sblngavnav6.Common.CommonUtils.Text;
+using static sblngavnav6.Common.Utils.Text;
 
 namespace sblngavnav6.GVR
 {
     public sealed class GVRMessagesHandler : IDisposable
     {
-        private const int DemotivatorChance = 50;
+        private const int MaxCachedGuildModels = 16;
 
-        private readonly GVRConfig _config;
+        private readonly GVRSettingsStore _settings;
         private readonly GVRDb _db;
         private readonly IHttpClientFactory _httpClientFactory;
 
@@ -28,27 +30,30 @@ namespace sblngavnav6.GVR
             "лол", "лейм", "YZL", ")", "(((", "соси", "шефчик", "йоу", "чел"
         };
 
-        private readonly SemaphoreSlim _modelGate = new(1, 1);
-        private Model _model;
-        private int _modelStep;
-        private int _modelCount;
-        private long _modelMaxId;
-        private long _modelRevision;
+        private readonly ConcurrentDictionary<ulong, GuildModelState> _models = new();
 
-        public GVRMessagesHandler(GVRConfig config, GVRDb db, IHttpClientFactory httpClientFactory)
+        public GVRMessagesHandler(GVRSettingsStore settings, GVRDb db, IHttpClientFactory httpClientFactory)
         {
-            _config = config;
+            _settings = settings;
             _db = db;
             _httpClientFactory = httpClientFactory;
         }
 
         public event Func<Task> Collected;
 
-        public void Dispose() => _modelGate.Dispose();
+        public void Dispose()
+        {
+            foreach (var state in _models.Values)
+                state.Gate.Dispose();
+        }
 
         public async Task<(int Added, int Images, int Scanned, int Removed, int Total)> CollectAsync(
             IMessageChannel channel, int count, CancellationToken cancellationToken = default)
         {
+            var guildId = (channel as IGuildChannel)?.GuildId ?? 0;
+            if (!Global.Vars.Cfg.gvrEnabled || guildId == 0)
+                return default;
+
             var lines = new List<string>();
             var images = new List<GVRImage>();
             var scanned = 0;
@@ -73,10 +78,10 @@ namespace sblngavnav6.GVR
                 }
             }
 
-            var added = await _db.AddAsync((channel as IGuildChannel)?.GuildId ?? 0, lines, cancellationToken).ConfigureAwait(false);
+            var added = await _db.AddAsync(guildId, lines, cancellationToken).ConfigureAwait(false);
             var addedImages = await _db.AddImagesAsync(images, cancellationToken).ConfigureAwait(false);
-            var removed = await _db.PruneAsync(cancellationToken).ConfigureAwait(false);
-            var (total, _) = await _db.StampAsync(cancellationToken).ConfigureAwait(false);
+            var removed = await _db.PruneAsync(guildId, cancellationToken).ConfigureAwait(false);
+            var (total, _) = await _db.StampAsync(guildId, cancellationToken).ConfigureAwait(false);
 
             _ = Collected?.Invoke();
             return (added, addedImages, scanned, removed, total);
@@ -84,10 +89,13 @@ namespace sblngavnav6.GVR
 
         public async Task<(List<(string Word, int Count)> Words, List<(int A, int B, int Weight)> Links)> CoreAsync(int top, int linksPerWord)
         {
+            if (!Global.Vars.Cfg.gvrEnabled)
+                return ([], []);
+
             var counts = new Dictionary<string, int>();
             var messages = new List<string[]>();
 
-            foreach (var raw in await _db.LoadAsync().ConfigureAwait(false))
+            foreach (var raw in await _db.LoadAllAsync().ConfigureAwait(false))
             {
                 var words = WordRegex.Matches(GVRText.Plain(raw).ToLowerInvariant().Replace('ё', 'е'))
                     .Select(match => match.Value)
@@ -126,62 +134,80 @@ namespace sblngavnav6.GVR
 
         public async Task TrySendGeneratedMessageAsync(SocketCommandContext context)
         {
-            if (CommonUtils.RandomNumber(1, 100) > _config.Chance)
+            if (!Global.Vars.Cfg.gvrEnabled || context.Guild is null)
                 return;
 
-            var words = _config.Rand
-                ? CommonUtils.RandomNumber(3, 20)
-                : _config.Count;
+            var cfg = _settings.Get(context.Guild.Id);
+            if (!cfg.Enabled || cfg.Chance == 0 || Utils.RandomNumber(1, 100) > cfg.Chance)
+                return;
+
+            var words = cfg.Rand
+                ? Utils.RandomNumber(3, 20)
+                : cfg.Count;
 
             using (context.Channel.EnterTypingState())
             {
-                if (CommonUtils.RandomNumber(1, 100) <= DemotivatorChance
+                if (cfg.DemotivatorChance > 0
+                    && Utils.RandomNumber(1, 100) <= cfg.DemotivatorChance
                     && context.Channel is not FrontierProxyChannel
-                    && await SendDemotivatorAsync(context, (int)_config.Step))
+                    && await SendDemotivatorAsync(context, cfg))
                     return;
 
-                await SendGeneratedMessageAsync(context, (int)_config.Step, words);
+                await SendGeneratedMessageAsync(context, cfg, words);
             }
         }
 
-        public Task<bool> SendDemotivatorAsync(SocketCommandContext context) => SendDemotivatorAsync(context, (int)_config.Step);
-
-        private async Task<bool> SendDemotivatorAsync(SocketCommandContext context, int step)
+        public Task<bool> SendDemotivatorAsync(SocketCommandContext context)
         {
-            if (step <= 0)
+            if (!Global.Vars.Cfg.gvrEnabled || context.Guild is null)
+                return Task.FromResult(false);
+
+            return SendDemotivatorAsync(context, _settings.Get(context.Guild.Id));
+        }
+
+        private async Task<bool> SendDemotivatorAsync(SocketCommandContext context, GVRConfig cfg)
+        {
+            var step = (int)cfg.Step;
+            if (!Global.Vars.Cfg.gvrEnabled || cfg.GuildId == 0 || step <= 0)
                 return false;
 
-            var model = await GetModelAsync(step).ConfigureAwait(false);
+            var model = await GetModelAsync(cfg.GuildId, step).ConfigureAwait(false);
             if (model is null)
                 return false;
 
-            using var http = _httpClientFactory.CreateClient(CommonUtils.Web.PublicClient);
+            using var http = _httpClientFactory.CreateClient(Utils.Web.PublicClient);
             http.Timeout = TimeSpan.FromSeconds(15);
 
             for (var attempt = 0; attempt < 3; attempt++)
             {
-                var image = await _db.RandomImageAsync().ConfigureAwait(false);
+                var image = await _db.RandomImageAsync(cfg.GuildId).ConfigureAwait(false);
                 if (image is null)
                     return false;
+
+                if (context.Client.GetChannel(image.ChannelId) is not IMessageChannel channel)
+                    continue;
 
                 string url;
 
                 try
                 {
-                    var message = context.Client.GetChannel(image.ChannelId) is IMessageChannel channel
-                        ? await channel.GetMessageAsync(image.MessageId).ConfigureAwait(false)
-                        : null;
+                    var message = await channel.GetMessageAsync(image.MessageId).ConfigureAwait(false);
 
                     url = message is null ? null
                         : image.IsEmbed ? message.Embeds.ElementAtOrDefault((int)image.ItemId) is { } embed ? ImageTools.EmbedImage(embed) : null
                         : message.Attachments.FirstOrDefault(item => item.Id == image.ItemId)?.Url;
                 }
-                catch (HttpException)
+                catch (HttpException ex) when (ex.DiscordCode == DiscordErrorCode.UnknownMessage || ex.HttpCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    await _db.RemoveImageAsync(image.Id).ConfigureAwait(false);
+                    continue;
+                }
+                catch (Exception ex) when (ex is HttpException or TimeoutException)
                 {
                     continue;
                 }
 
-                var bytes = url is null ? null : await CommonUtils.Web.DownloadAsync(http, url, ImageTools.MaxSourceBytes).ConfigureAwait(false);
+                var bytes = url is null ? null : await Utils.Web.DownloadAsync(http, url, ImageTools.MaxSourceBytes).ConfigureAwait(false);
 
                 if (url is not null && bytes is null)
                     continue;
@@ -194,13 +220,13 @@ namespace sblngavnav6.GVR
                     continue;
                 }
 
-                var title = GVRText.Plain(GenerateSentence(model, step, CommonUtils.RandomNumber(3, 6)));
+                var title = GVRText.Plain(GenerateSentence(model, step, Utils.RandomNumber(3, 6), cfg.VerbalAbuseBySheff));
                 if (title.Length == 0)
                     return false;
 
-                var caption = CommonUtils.RandomNumber(0, 1) == 0
+                var caption = Utils.RandomNumber(0, 1) == 0
                     ? null
-                    : GVRText.Plain(GenerateSentence(model, step, CommonUtils.RandomNumber(4, 10)));
+                    : GVRText.Plain(GenerateSentence(model, step, Utils.RandomNumber(4, 10), cfg.VerbalAbuseBySheff));
 
                 byte[] rendered;
                 await ImageTools.RenderGate.WaitAsync().ConfigureAwait(false);
@@ -221,16 +247,17 @@ namespace sblngavnav6.GVR
             return false;
         }
 
-        public async Task SendGeneratedMessageAsync(SocketCommandContext context, int step, int wordCount)
+        private async Task SendGeneratedMessageAsync(SocketCommandContext context, GVRConfig cfg, int wordCount)
         {
-            if (step <= 0 || wordCount <= 0)
+            var step = (int)cfg.Step;
+            if (!Global.Vars.Cfg.gvrEnabled || cfg.GuildId == 0 || step <= 0 || wordCount <= 0)
                 return;
 
-            var model = await GetModelAsync(step).ConfigureAwait(false);
+            var model = await GetModelAsync(cfg.GuildId, step).ConfigureAwait(false);
             if (model is null)
                 return;
 
-            var generated = GenerateMessage(model, step, wordCount);
+            var generated = GenerateMessage(model, step, wordCount, cfg.VerbalAbuseBySheff);
             if (string.IsNullOrWhiteSpace(generated))
                 return;
 
@@ -240,26 +267,28 @@ namespace sblngavnav6.GVR
             await context.Channel.SendMessageAsync(generated, allowedMentions: AllowedMentions.None);
         }
 
-        private async Task<Model> GetModelAsync(int step)
+        private async Task<Model> GetModelAsync(ulong guildId, int step)
         {
-            var (count, maxId) = await _db.StampAsync().ConfigureAwait(false);
+            var (count, maxId) = await _db.StampAsync(guildId).ConfigureAwait(false);
 
             if (count == 0)
                 return null;
 
-            var revision = _db.Revision;
+            var revision = _db.GetRevision(guildId);
+            var state = _models.GetOrAdd(guildId, static _ => new GuildModelState());
+            state.Touch();
 
-            if (IsFresh(step, count, maxId, revision))
-                return _model;
+            if (state.IsFresh(step, count, maxId, revision))
+                return state.Model;
 
-            await _modelGate.WaitAsync().ConfigureAwait(false);
+            await state.Gate.WaitAsync().ConfigureAwait(false);
 
             try
             {
-                if (IsFresh(step, count, maxId, revision))
-                    return _model;
+                if (state.IsFresh(step, count, maxId, revision))
+                    return state.Model;
 
-                var rawLines = await _db.LoadAsync().ConfigureAwait(false);
+                var rawLines = await _db.LoadAsync(guildId).ConfigureAwait(false);
 
                 if (rawLines.Count == 0)
                     return null;
@@ -274,26 +303,57 @@ namespace sblngavnav6.GVR
                 if (built is null)
                     return null;
 
-                _model = built;
-                _modelStep = step;
-                _modelCount = count;
-                _modelMaxId = maxId;
-                _modelRevision = revision;
+                state.Model = built;
+                state.Step = step;
+                state.Count = count;
+                state.MaxId = maxId;
+                state.Revision = revision;
+                state.Touch();
+
+                EvictOldModelsIfNeeded(guildId);
 
                 await LoggingService.LogDebugAsync(
                     "GOVOR",
-                    $"Цепь пересобрана: строк {rawLines.Count}, ключей {built.Keys.Length}, шаг {step}");
+                    $"Цепь пересобрана g={guildId}: строк {rawLines.Count}, ключей {built.Keys.Length}, шаг {step}");
 
-                return _model;
+                return state.Model;
             }
             finally
             {
-                _modelGate.Release();
+                state.Gate.Release();
             }
         }
 
-        private bool IsFresh(int step, int count, long maxId, long revision) =>
-            _model is not null && _modelStep == step && _modelCount == count && _modelMaxId == maxId && _modelRevision == revision;
+        private void EvictOldModelsIfNeeded(ulong keepGuildId)
+        {
+            if (_models.Count <= MaxCachedGuildModels)
+                return;
+
+            var candidates = _models
+                .Where(pair => pair.Key != keepGuildId)
+                .OrderBy(pair => Volatile.Read(ref pair.Value.LastUsedTicks))
+                .ToArray();
+
+            var toRemove = _models.Count - MaxCachedGuildModels;
+            foreach (var pair in candidates)
+            {
+                if (toRemove <= 0)
+                    break;
+
+                if (!pair.Value.Gate.Wait(0))
+                    continue;
+
+                try
+                {
+                    if (_models.TryRemove(pair))
+                        toRemove--;
+                }
+                finally
+                {
+                    pair.Value.Gate.Release();
+                }
+            }
+        }
 
         private static List<List<string>> ParseSentences(IEnumerable<string> rawLines)
         {
@@ -354,16 +414,16 @@ namespace sblngavnav6.GVR
             return chain.Count == 0 ? null : new Model(chain, starts, chain.Keys.ToArray());
         }
 
-        private string GenerateMessage(Model model, int step, int wordCount)
+        private static string GenerateMessage(Model model, int step, int wordCount, bool verbalAbuse)
         {
-            int sentenceCount = wordCount <= 5 ? 1 : wordCount <= 12 ? CommonUtils.RandomNumber(1, 2) : CommonUtils.RandomNumber(1, 3);
+            int sentenceCount = wordCount <= 5 ? 1 : wordCount <= 12 ? Utils.RandomNumber(1, 2) : Utils.RandomNumber(1, 3);
             int baseWords = wordCount / sentenceCount;
 
             var parts = new List<string>();
             for (int s = 0; s < sentenceCount; s++)
             {
                 int w = s == sentenceCount - 1 ? wordCount - baseWords * s : baseWords;
-                var sentence = GenerateSentence(model, step, Math.Max(w, 3));
+                var sentence = GenerateSentence(model, step, Math.Max(w, 3), verbalAbuse);
                 if (!string.IsNullOrWhiteSpace(sentence))
                     parts.Add(sentence);
             }
@@ -374,13 +434,13 @@ namespace sblngavnav6.GVR
             if (parts.Count > 1 && Random.Shared.NextDouble() < 0.25)
             {
                 var funny = FunnyInterjections.RandomList();
-                parts.Insert(CommonUtils.RandomNumber(1, parts.Count - 1), funny);
+                parts.Insert(Utils.RandomNumber(1, parts.Count - 1), funny);
             }
 
             return Polish(string.Join(" ", parts));
         }
 
-        private string GenerateSentence(Model model, int step, int wordCount)
+        private static string GenerateSentence(Model model, int step, int wordCount, bool verbalAbuse)
         {
             var chain = model.Chain;
 
@@ -402,18 +462,7 @@ namespace sblngavnav6.GVR
                 var key = string.Join(" ", temp.Skip(Math.Max(0, temp.Count - step)).Take(step));
 
                 if (!chain.ContainsKey(key))
-                {
-                    bool found = false;
-                    for (int back = 1; back < step; back++)
-                    {
-                        var keyParts = key.Split(' ');
-                        if (keyParts.Length <= back) break;
-                        var shorter = string.Join(" ", keyParts.Skip(back));
-                        if (chain.ContainsKey(shorter)) { key = shorter; found = true; break; }
-                    }
-                    if (!found)
-                        key = model.RandomKey();
-                }
+                    key = model.RandomKey();
 
                 var value = Choose(chain[key], temp);
 
@@ -424,7 +473,7 @@ namespace sblngavnav6.GVR
 
                 if (PunctRegex.IsMatch(value))
                     result.Append(value);
-                else if (_config.VerbalAbuseBySheff)
+                else if (verbalAbuse)
                     result.Append($" {value} бля");
                 else
                     result.Append($" {value}");
@@ -477,6 +526,22 @@ namespace sblngavnav6.GVR
             sentence = sentence.TrimEnd(' ', ',', ';', '-', '–', '—');
 
             return sentence;
+        }
+
+        private sealed class GuildModelState
+        {
+            public readonly SemaphoreSlim Gate = new(1, 1);
+            public Model Model;
+            public int Step;
+            public int Count;
+            public long MaxId;
+            public long Revision;
+            public long LastUsedTicks;
+
+            public void Touch() => Volatile.Write(ref LastUsedTicks, DateTimeOffset.UtcNow.UtcTicks);
+
+            public bool IsFresh(int step, int count, long maxId, long revision) =>
+                Model is not null && Step == step && Count == count && MaxId == maxId && Revision == revision;
         }
 
         private sealed record Model(Dictionary<string, List<string>> Chain, List<string> Starts, string[] Keys)

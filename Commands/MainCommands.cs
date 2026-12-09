@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using Discord.WebSocket;
 using DiscordTelegramFrontier;
@@ -10,12 +10,11 @@ using sblngavnav6.GVR;
 using sblngavnav6.Services;
 using System.Data;
 using System.Diagnostics;
-using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
-using static sblngavnav6.Common.CommonUtils.Chat;
-using static sblngavnav6.Common.CommonUtils.Text;
-using static sblngavnav6.Common.CommonUtils.Time;
+using static sblngavnav6.Common.Utils.Chat;
+using static sblngavnav6.Common.Utils.Text;
+using static sblngavnav6.Common.Utils.Time;
 
 namespace sblngavnav6.Commands;
 
@@ -27,14 +26,18 @@ public class MainCommands : ModuleBase<SocketCommandContext>
     private readonly CommandHandler _commandHandler;
     private readonly Audio8Service _audio;
     private readonly GVRDb _gvr;
+    private readonly GVRSettingsStore _gvrSettings;
+    private readonly BugReportService _bugReports;
     private readonly IHttpClientFactory _httpClientFactory;
 
-    public MainCommands(DiscordSocketClient client, CommandHandler commandHandler, Audio8Service audio, GVRDb gvr, IHttpClientFactory httpClientFactory)
+    public MainCommands(DiscordSocketClient client, CommandHandler commandHandler, Audio8Service audio, GVRDb gvr, GVRSettingsStore gvrSettings, BugReportService bugReports, IHttpClientFactory httpClientFactory)
     {
         _client = client;
         _commandHandler = commandHandler;
         _audio = audio;
         _gvr = gvr;
+        _gvrSettings = gvrSettings;
+        _bugReports = bugReports;
         _httpClientFactory = httpClientFactory;
     }
 
@@ -111,7 +114,7 @@ public class MainCommands : ModuleBase<SocketCommandContext>
         await ReplyAsync(embed: EmbedHandler.Build(new EmbedSpec
         {
             AuthorName = "sbln аватарки👨‍🦲",
-            ImageUrl = GuildAvatar(user),
+            ImageUrl = GuildAvatar(user, resolved),
             Color = Color.Red
         }));
     }
@@ -122,7 +125,6 @@ public class MainCommands : ModuleBase<SocketCommandContext>
     public async Task InfoDev()
     {
         using var process = Process.GetCurrentProcess();
-        var collector = GCSettings.IsServerGC ? "server" : "workstation";
 
         var watch = Stopwatch.StartNew();
         var alive = await DataBase.CanConnect();
@@ -132,20 +134,22 @@ public class MainCommands : ModuleBase<SocketCommandContext>
         var pictures = await _gvr.ImageCountAsync();
 
         var database = alive ? $"жива, {watch.ElapsedMilliseconds}ms" : "недоступна";
-        var twitch = Global.Vars.Cfg.streamsEnabled ? "вкл" : "выкл";
+        var twitch = Global.Vars.Cfg.twitchEnabled ? "вкл" : "выкл";
+        var gvr = Global.Vars.Cfg.gvrEnabled ? "вкл" : "выкл";
         var ppm = Global.Vars.Cfg.ppmEnabled ? "вкл" : "выкл";
         var remna = Global.Vars.Cfg.remnaEnabled ? "вкл" : "выкл";
         var telegram = string.IsNullOrWhiteSpace(Global.Vars.Cfg.telegramToken) ? "выкл" : "вкл";
         var members = _client.Guilds.Sum(guild => guild.MemberCount);
-        var players = _audio.GetActiveGuildIds().Count();
-        var next = _commandHandler.NextCollection;
+        var audioStats = _audio.GetQuickStats();
+        var enabledGvrGuilds = _gvrSettings.GetAll().Count(cfg => cfg.Enabled);
+        var nextHere = Context.Guild is not null ? _commandHandler.GetNextCollection(Context.Guild.Id) : null;
 
         await ReplyAsync(embed: EmbedHandler.Build(new EmbedSpec
         {
             Title = $"🤖 sblngavna {Versioning.Full}",
             Description =
                 $"Аптайм: **{FormatAge(Uptime)}**, запущен {Stamp(Started)}\n" +
-                $".NET **{Environment.Version}**, GC **{collector}**, PID **{Environment.ProcessId}**",
+                $".NET **{Environment.Version}** ({RuntimeInformation.OSArchitecture}), команд: **{_commandHandler.CommandsExecuted}** (ошибок: **{_commandHandler.CommandsFailed}**)",
             Color = Color.Blue,
             ThumbnailUrl = Avatar(_client.CurrentUser),
             Footer = "sbln статистикс🔭",
@@ -160,21 +164,24 @@ public class MainCommands : ModuleBase<SocketCommandContext>
                     $"Память: **{process.WorkingSet64 / 1024 / 1024}mb**\n" +
                     $"Куча GC: **{GC.GetTotalMemory(false) / 1024 / 1024}mb**\n" +
                     $"Сборки: **{GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}**\n" +
-                    $"Ядер: **{Environment.ProcessorCount}**", true),
+                    $"CPU: **{FormatAge(process.TotalProcessorTime)}**", true),
                 new EmbedFieldSpec("⚙️ Пул потоков",
                     $"Потоков: **{ThreadPool.ThreadCount}**\n" +
                     $"В очереди: **{ThreadPool.PendingWorkItemCount}**\n" +
-                    $"Выполнено: **{ThreadPool.CompletedWorkItemCount}**", true),
+                    $"Таймеров: **{System.Threading.Timer.ActiveCount}**", true),
                 new EmbedFieldSpec("🗄️ Данные",
                     $"База: **{database}**\n" +
                     $"Корпус GVR: **{corpus}**, картинок **{pictures}**\n" +
-                    $"Подзагрузка GVR: {(next is { } at ? Stamp(at) : "**выкл**")}", true),
+                    $"GVR серверов: **{enabledGvrGuilds}/{_client.Guilds.Count}**\n" +
+                    $"Подзагрузка (тут): {(nextHere is { } at ? Stamp(at) : "**выкл**")}", true),
                 new EmbedFieldSpec("🎧 Звук",
-                    $"Плееров: **{players}**\n" +
-                    $"Нода: **{Global.Vars.Cfg.lavaHost}:{Global.Vars.Cfg.lavaPort}**\n" +
-                    $"Движок: **{EmbedHandler.AudioEngine}**", true),
+                    $"Плееров: **{audioStats.Players}** (играет **{audioStats.Playing}**)\n" +
+                    $"В очередях: **{audioStats.Queued}**, за сессию **{audioStats.SessionPlays}**\n" +
+                    $"Снимок: {(audioStats.LastSavedAtUtc is { } saved ? Stamp(saved) : "**нет**")}\n" +
+                    $"Нода: **{Global.Vars.Cfg.lavaHost}:{Global.Vars.Cfg.lavaPort}**", true),
                 new EmbedFieldSpec("🧩 Модули",
                     $"Twitch: **{twitch}**\n" +
+                    $"GVR: **{gvr}**\n" +
                     $"PPM: **{ppm}**\n" +
                     $"Remnawave: **{remna}**\n" +
                     $"Telegram: **{telegram}**", true)
@@ -183,7 +190,8 @@ public class MainCommands : ModuleBase<SocketCommandContext>
     }
 
     [RequireGuild]
-    [Command("инфа")]
+    [Command("сервер")]
+    [Alias("инфа")]
     public async Task Info()
     {
         var guild = Context.Guild;
@@ -616,6 +624,68 @@ public class MainCommands : ModuleBase<SocketCommandContext>
                 _ => Color.Default
             }
         }));
+    }
+
+    [Command("баг")]
+    [Alias("багрепорт", "bug")]
+    public async Task ReportBugAsync([Remainder] string comment = null)
+    {
+        var hasReply = Context.Message.Reference?.MessageId.IsSpecified == true;
+        var cleanComment = string.IsNullOrWhiteSpace(comment) ? null : comment.Trim();
+
+        if (!hasReply && cleanComment is null)
+        {
+            await FailAsync("багрепорт", "ответь на проблемное сообщение и напиши `х баг [комментарий]` или опиши баг текстом");
+            return;
+        }
+
+        var isOwner = await SuperuserGate.IsBotOwnerAsync(_client, Context.User);
+        if (!_bugReports.TryAcquireCooldown(Context.User.Id, isOwner, out var retryAfter))
+        {
+            await FailAsync("багрепорт", $"подожди ещё {retryAfter} сек. перед следующим багрепортом");
+            return;
+        }
+
+        BugReportEntry entry;
+        try
+        {
+            entry = await _bugReports.CaptureAndSaveAsync(Context, cleanComment);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            await LoggingService.LogErrorAsync("BUGS", "Не удалось сохранить багрепорт в файл", ex);
+            await FailAsync("багрепорт", "не удалось сохранить багрепорт в файл");
+            return;
+        }
+
+        await LoggingService.LogInformationAsync(
+            "BUGS",
+            $"Сохранён {entry.Id} от {Context.User.Username} ({Context.User.Id}), g={Context.Guild?.Id ?? 0}, reply={entry.TargetMessage?.Id ?? 0}");
+
+        var lines = new List<string>
+        {
+            $"ID: `{entry.Id}`"
+        };
+
+        if (entry.TargetMessage is not null)
+            lines.Add($"Сообщение: [перейти]({entry.TargetMessage.JumpUrl}) ({entry.TargetMessage.AuthorName})");
+        else if (entry.TargetFetchError is not null)
+            lines.Add("Сообщение: не удалось загрузить (сохранил без текста цели)");
+
+        if (entry.Comment is not null)
+            lines.Add($"Комментарий: {FitUnicode(entry.Comment, 200)}");
+
+        lines.Add($"Снято логов: {entry.RecentLogs.Length} строк");
+
+        await ReplyAsync(
+            embed: EmbedHandler.Build(new EmbedSpec
+            {
+                Title = "🐛 Багрепорт сохранён",
+                Description = string.Join("\n", lines),
+                Color = Color.Orange
+            }),
+            messageReference: new MessageReference(Context.Message.Id),
+            allowedMentions: AllowedMentions.None);
     }
 
     private async Task FailAsync(string source, string reason) =>

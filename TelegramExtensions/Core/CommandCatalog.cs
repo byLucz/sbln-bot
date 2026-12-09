@@ -16,13 +16,22 @@ internal sealed class CommandCatalog
             {
                 if (method.GetCustomAttribute<CommandAttribute>() is not { } command) continue;
                 if (method.IsStatic || method.ContainsGenericParameters || method.GetParameters().Length != 0 ||
-                    !typeof(Task).IsAssignableFrom(method.ReturnType))
-                    throw new InvalidOperationException($"Telegram command {moduleType.Name}.{method.Name} must be an instance method returning Task without parameters. Read arguments from Context.Arguments.");
+                    (method.ReturnType != typeof(Task) && method.ReturnType != typeof(Task<bool>)))
+                    throw new InvalidOperationException($"Telegram command {moduleType.Name}.{method.Name} must be an instance method returning Task or Task<bool> without parameters. Read arguments from Context.Arguments.");
 
                 var module = Expression.Parameter(typeof(TelegramModuleBase));
                 var call = Expression.Call(Expression.Convert(module, moduleType), method);
-                var execute = Expression.Lambda<Func<TelegramModuleBase, Task>>(
-                    Expression.Convert(call, typeof(Task)), module).Compile();
+                Func<TelegramModuleBase, Task<bool>> execute;
+                if (method.ReturnType == typeof(Task<bool>))
+                {
+                    execute = Expression.Lambda<Func<TelegramModuleBase, Task<bool>>>(call, module).Compile();
+                }
+                else
+                {
+                    var rawExecute = Expression.Lambda<Func<TelegramModuleBase, Task>>(
+                        Expression.Convert(call, typeof(Task)), module).Compile();
+                    execute = moduleInstance => WrapTaskAsync(rawExecute(moduleInstance));
+                }
                 var checks = moduleChecks.Concat(method.GetCustomAttributes<PreconditionAttribute>(inherit: true)).ToArray();
                 var descriptor = new CommandDescriptor(command.Name, moduleType, execute, checks);
                 var aliases = method.GetCustomAttribute<AliasAttribute>()?.Aliases ?? [];
@@ -38,7 +47,13 @@ internal sealed class CommandCatalog
     }
 
     public bool TryGet(string name, out CommandDescriptor command) => _commands.TryGetValue(name, out command!);
+
+    private static async Task<bool> WrapTaskAsync(Task task)
+    {
+        await task.ConfigureAwait(false);
+        return true;
+    }
 }
 
-internal sealed record CommandDescriptor(string Name, Type ModuleType, Func<TelegramModuleBase, Task> Execute,
+internal sealed record CommandDescriptor(string Name, Type ModuleType, Func<TelegramModuleBase, Task<bool>> Execute,
     IReadOnlyList<PreconditionAttribute> Preconditions);

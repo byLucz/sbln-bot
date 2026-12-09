@@ -12,9 +12,11 @@ namespace sblngavnav6.Remna;
 [JsonSerializable(typeof(RemnaEnvelope<RemnaHealth>))]
 [JsonSerializable(typeof(RemnaState))]
 [JsonSerializable(typeof(RemnaEnvelope<List<RemnaHost>>))]
+[JsonSerializable(typeof(RemnaEnvelope<RemnaUsersPage>))]
 [JsonSerializable(typeof(RemnaScan))]
 [JsonSerializable(typeof(RemnaAgentHealth))]
 [JsonSerializable(typeof(RemnaAgentClean))]
+[JsonSerializable(typeof(RemnaTspuResponse))]
 internal partial class RemnaJsonContext : JsonSerializerContext { }
 
 public sealed record RemnaServer(int Index, string Name, string Url, string Token);
@@ -25,6 +27,8 @@ public sealed record RemnaNodeRef(RemnaServer Server, RemnaNode Node)
 }
 
 public sealed record RemnaServerNodes(RemnaServer Server, RemnaResult<List<RemnaNode>> Result);
+
+public sealed record RemnaServerUsers(RemnaServer Server, RemnaResult<List<RemnaUser>> Result);
 
 public static class RemnaServerNodesExtensions
 {
@@ -52,10 +56,13 @@ public sealed class RemnaNode
     public string LastStatusMessage { get; set; }
     public DateTimeOffset? LastStatusChange { get; set; }
     public double? TrafficUsedBytes { get; set; }
+    public double? LifetimeTrafficUsedBytes { get; set; }
     public double? TrafficLimitBytes { get; set; }
+
+    public double EffectiveTrafficBytes => LifetimeTrafficUsedBytes ?? TrafficUsedBytes ?? 0;
     public string CountryCode { get; set; }
 
-    public string DisplayName => CommonUtils.Text.Flag(CountryCode) is { Length: > 0 } flag && Name?.Contains(flag) != true
+    public string DisplayName => Utils.Text.Flag(CountryCode) is { Length: > 0 } flag && Name?.Contains(flag) != true
         ? $"{flag} {Name}"
         : Name;
     public int? UsersOnline { get; set; }
@@ -203,6 +210,8 @@ public sealed class RemnaAgentHealth
     public RemnaAgentDisk Disk { get; set; }
     public RemnaAgentClean Clean { get; set; }
     public bool Music { get; set; }
+    public bool Remna { get; set; }
+    public List<string> Subs { get; set; }
 }
 
 public sealed class RemnaAgentDisk
@@ -328,6 +337,44 @@ public sealed class RemnaState
     public List<RemnaMaintenance> Maintenance { get; set; } = [];
     public List<RemnaIncident> Incidents { get; set; } = [];
     public Dictionary<string, RemnaCertWarning> CertAlerts { get; set; } = [];
+    public Dictionary<string, string> XrayVersions { get; set; } = [];
+    public Dictionary<string, DateTimeOffset> DiskAlerts { get; set; } = [];
+}
+
+[JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+public sealed class RemnaUsersPage
+{
+    public int Total { get; set; }
+    public List<RemnaUser> Users { get; set; }
+}
+
+[JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+public sealed class RemnaUser
+{
+    public string Username { get; set; }
+    public string Status { get; set; }
+    public double? UsedTrafficBytes { get; set; }
+    public double? LifetimeUsedTrafficBytes { get; set; }
+    public double? TrafficLimitBytes { get; set; }
+    public DateTimeOffset? OnlineAt { get; set; }
+    public RemnaUserTraffic UserTraffic { get; set; }
+
+    public double EffectiveUsedBytes => UserTraffic?.UsedTrafficBytes ?? UsedTrafficBytes ?? 0;
+
+    public double EffectiveLifetimeBytes =>
+        UserTraffic?.LifetimeUsedTrafficBytes
+        ?? LifetimeUsedTrafficBytes
+        ?? EffectiveUsedBytes;
+
+    public DateTimeOffset? EffectiveOnlineAt => UserTraffic?.OnlineAt ?? OnlineAt;
+}
+
+[JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+public sealed class RemnaUserTraffic
+{
+    public double? UsedTrafficBytes { get; set; }
+    public double? LifetimeUsedTrafficBytes { get; set; }
+    public DateTimeOffset? OnlineAt { get; set; }
 }
 
 public sealed class RemnaCertWarning
@@ -335,3 +382,85 @@ public sealed class RemnaCertWarning
     public DateTimeOffset NotAfter { get; set; }
     public int Days { get; set; }
 }
+
+public sealed class CheburCheckData
+{
+    public string Id { get; set; }
+    public string Target { get; set; }
+    [JsonPropertyName("target_type")]
+    public string TargetType { get; set; }
+    public bool Blocked { get; set; }
+    [JsonPropertyName("rkn_domain")]
+    public string RknDomain { get; set; }
+    public List<string> Ips { get; set; }
+    [JsonPropertyName("blocked_subnets")]
+    public List<string> BlockedSubnets { get; set; }
+    [JsonPropertyName("cdn_providers")]
+    public Dictionary<string, List<CheburCdnEntry>> CdnProviders { get; set; }
+    public CheburGeo Geo { get; set; }
+    [JsonPropertyName("reverse_lookup")]
+    public List<string> ReverseLookup { get; set; }
+    public List<CheburComplaint> Complaints { get; set; }
+}
+
+public sealed class CheburCdnEntry
+{
+    public string Provider { get; set; }
+    public string Cidr { get; set; }
+    public string Region { get; set; }
+}
+
+public sealed class CheburGeo
+{
+    public string Asn { get; set; }
+    [JsonPropertyName("country_code")]
+    public string CountryCode { get; set; }
+    public string Organisation { get; set; }
+    public string Location { get; set; }
+}
+
+public sealed class CheburComplaint
+{
+    public string Date { get; set; }
+    public int Count { get; set; }
+}
+
+public sealed class RemnaTspuResponse
+{
+    public string Version { get; set; }
+    public string Host { get; set; }
+    [JsonPropertyName("probe_configured")]
+    public bool ProbeConfigured { get; set; }
+    public RemnaTspuItem Main { get; set; }
+    public List<RemnaTspuItem> Snis { get; set; }
+}
+
+public sealed class RemnaTspuItem
+{
+    public string Target { get; set; }
+    public bool Ok { get; set; }
+    public string Verdict { get; set; }
+    public string Summary { get; set; }
+    public string Url { get; set; }
+    [JsonPropertyName("probe_configured")]
+    public bool ProbeConfigured { get; set; }
+    public string Error { get; set; }
+    public CheburCheckData Data { get; set; }
+    public RemnaTspuProbe Probe { get; set; }
+}
+
+public sealed class RemnaTspuProbe
+{
+    public int Total { get; set; }
+    public int Ok { get; set; }
+    [JsonPropertyName("tspu_blocked")]
+    public int TspuBlocked { get; set; }
+    public int Blocked { get; set; }
+    public int Uncertain { get; set; }
+    public List<string> Highlights { get; set; }
+    public string Error { get; set; }
+}
+
+public sealed record RemnaNodeTspuScan(
+    RemnaNodeRef Node,
+    RemnaResult<RemnaTspuResponse> Result);

@@ -80,18 +80,20 @@ namespace sblngavnav6.Core
         [ComponentInteraction("setopen")]
         public async Task Open()
         {
+            await DeferAsync(ephemeral: true);
             if (!await Allowed()) return;
 
             var (embed, components) = await SettingsPanel.BuildAsync(Context.Guild);
-            await RespondAsync(embed: embed, components: components, ephemeral: true);
+            await FollowupAsync(embed: embed, components: components, ephemeral: true);
         }
 
         [ComponentInteraction("setsel:*")]
         public async Task Select(string field, string[] values)
         {
+            var component = (SocketMessageComponent)Context.Interaction;
+            await component.DeferAsync();
             if (!await Allowed()) return;
 
-            var component = (SocketMessageComponent)Context.Interaction;
             ulong? id = values is { Length: > 0 } && ulong.TryParse(values[0], out var parsed) ? parsed : null;
 
             var error = await ApplyAsync(field, id);
@@ -99,7 +101,7 @@ namespace sblngavnav6.Core
                 Context.Guild,
                 error is null ? (id is null ? "✅ Сброшено" : "✅ Сохранено") : $"❌ {error}");
 
-            await component.UpdateAsync(message =>
+            await component.ModifyOriginalResponseAsync(message =>
             {
                 message.Embed = embed;
                 message.Components = components;
@@ -118,6 +120,8 @@ namespace sblngavnav6.Core
         [ModalInteraction("setmodal:wtext")]
         public async Task SaveWelcomeText(WelcomeTextModal modal)
         {
+            var socketModal = (SocketModal)Context.Interaction;
+            await socketModal.DeferAsync();
             if (!await Allowed()) return;
 
             var raw = modal.Value?.Trim();
@@ -129,7 +133,7 @@ namespace sblngavnav6.Core
                 Context.Guild,
                 reset ? "✅ Welcome-текст сброшен" : "✅ Welcome-текст обновлён");
 
-            await ((SocketModal)Context.Interaction).UpdateAsync(message =>
+            await socketModal.ModifyOriginalResponseAsync(message =>
             {
                 message.Embed = embed;
                 message.Components = components;
@@ -198,14 +202,19 @@ namespace sblngavnav6.Core
         {
             if (Context.Guild is null || Context.User is not IGuildUser gu)
             {
-                await RespondAsync("только на сервере", ephemeral: true);
+                await DenyAsync("только на сервере");
                 return false;
             }
             if (await SuperuserGate.IsAllowedAsync(Context.Client, Context.Guild, gu))
                 return true;
 
-            await RespondAsync("нужна роль суперюзера или права владельца бота", ephemeral: true);
+            await DenyAsync("нужна роль суперюзера или права владельца бота");
             return false;
         }
+
+        private Task DenyAsync(string reason) =>
+            Context.Interaction.HasResponded
+                ? FollowupAsync(reason, ephemeral: true)
+                : RespondAsync(reason, ephemeral: true);
     }
 }

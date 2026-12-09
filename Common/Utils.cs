@@ -1,9 +1,10 @@
-﻿using Discord;
+using Discord;
 using Discord.Net;
+using System.Globalization;
 
 namespace sblngavnav6.Common
 {
-    public static class CommonUtils
+    public static class Utils
     {
         public static class Chat
         {
@@ -14,8 +15,8 @@ namespace sblngavnav6.Common
             public static string Avatar(IUser user, ushort size = 128) =>
                 user?.GetAvatarUrl(ImageFormat.Auto, size) ?? user?.GetDefaultAvatarUrl() ?? DefaultAvatar;
 
-            public static string GuildAvatar(IGuildUser user, string fallback = DefaultAvatar) =>
-                user?.GetGuildAvatarUrl() ?? user?.GetAvatarUrl() ?? user?.GetDefaultAvatarUrl() ?? fallback;
+            public static string GuildAvatar(IGuildUser user, ushort size = 128, string fallback = DefaultAvatar) =>
+                user?.GetGuildAvatarUrl(ImageFormat.Auto, size) ?? user?.GetAvatarUrl(ImageFormat.Auto, size) ?? user?.GetDefaultAvatarUrl() ?? fallback;
 
             public static string UserName(IUser user, bool mention = false) =>
                 (mention ? user?.Mention : user?.Username ?? user?.GlobalName) ?? "кто-то";
@@ -191,12 +192,29 @@ namespace sblngavnav6.Common
                 return builder.ToString();
             }
 
-            public static string Truncate(string s, int max)
+            public static string FitUnicode(string? value, int limit, bool stripCarriageReturn = false, bool ellipsisOnSingleChar = false)
             {
-                if (string.IsNullOrEmpty(s)) return s ?? "";
-                s = s.Replace("\r", "");
-                return s.Length <= max ? s : s.Substring(0, Math.Max(0, max - 1)) + "…";
+                if (limit <= 0 || string.IsNullOrEmpty(value))
+                    return string.Empty;
+
+                if (stripCarriageReturn)
+                    value = value.Replace("\r", "");
+
+                if (value.Length <= limit)
+                    return value;
+
+                if (limit == 1 && !ellipsisOnSingleChar)
+                    return char.IsHighSurrogate(value[0]) ? string.Empty : value[..1];
+
+                var cut = limit - 1;
+                if (cut > 0 && char.IsHighSurrogate(value[cut - 1]))
+                    cut--;
+
+                return cut > 0 ? value[..cut] + "…" : "…";
             }
+
+            public static string Truncate(string s, int max) =>
+                FitUnicode(s, max, stripCarriageReturn: true, ellipsisOnSingleChar: true);
 
             public static string StripEmoji(string? s)
             {
@@ -215,16 +233,196 @@ namespace sblngavnav6.Common
             public static string CollapseSpaces(string s)
             {
                 if (string.IsNullOrEmpty(s)) return s ?? "";
-                while (s.Contains("  ", StringComparison.Ordinal))
-                    s = s.Replace("  ", " ");
-                return s.Trim();
+
+                var sb = new System.Text.StringBuilder(s.Length);
+                var prevSpace = true;
+
+                foreach (var ch in s)
+                {
+                    if (char.IsWhiteSpace(ch))
+                    {
+                        if (!prevSpace)
+                        {
+                            sb.Append(' ');
+                            prevSpace = true;
+                        }
+                    }
+                    else
+                    {
+                        sb.Append(ch);
+                        prevSpace = false;
+                    }
+                }
+
+                if (sb.Length > 0 && sb[^1] == ' ')
+                    sb.Length--;
+
+                return sb.ToString();
             }
 
             public static string TrackLink(string? title, string? url)
             {
                 var label = HasVisible(title) ? title.Trim() : "Без названия..";
                 label = label.Replace("[", "(").Replace("]", ")");
-                return HasVisible(url) ? $"[{label}]({url.Trim()})" : label;
+                if (!HasVisible(url)) return label;
+                var safeUrl = url.Trim().Replace(" ", "%20").Replace("(", "%28").Replace(")", "%29");
+                return $"[{label}]({safeUrl})";
+            }
+
+            private static readonly System.Text.RegularExpressions.Regex TrackSeparatorRegex =
+                new(@"(?:\s+[-–—|]\s+|\s*[–—]\s*|:\s+)",
+                    System.Text.RegularExpressions.RegexOptions.Compiled,
+                    TimeSpan.FromMilliseconds(100));
+
+            private static readonly System.Collections.Frozen.FrozenSet<string> TrackNoiseWords =
+                System.Collections.Frozen.FrozenSet.ToFrozenSet(
+                    [
+                        "official", "music", "video", "audio", "lyric", "lyrics", "visualizer", "visualiser",
+                        "hd", "hq", "4k", "uhd", "mv", "m/v", "clip", "full",
+                        "клип", "видео", "премьера", "клипа", "трека", "официальный", "официальное"
+                    ],
+                    StringComparer.OrdinalIgnoreCase);
+
+            public static string CleanTrackTitle(string? title)
+            {
+                if (!HasVisible(title))
+                    return "";
+
+                var src = CollapseSpaces(title);
+                if (src.Length > 500)
+                    return src;
+
+                var sb = new System.Text.StringBuilder(src.Length);
+                for (var i = 0; i < src.Length; i++)
+                {
+                    var close = src[i] switch { '(' => ')', '[' => ']', '【' => '】', _ => '\0' };
+                    if (close != '\0')
+                    {
+                        var end = src.IndexOf(close, i + 1);
+                        if (end > i && IsNoiseTag(src.AsSpan(i + 1, end - i - 1)))
+                        {
+                            i = end;
+                            continue;
+                        }
+                    }
+
+                    if (src[i] == '|' && IsNoiseTag(src.AsSpan(i + 1)))
+                        break;
+
+                    sb.Append(src[i]);
+                }
+
+                var cleaned = CollapseSpaces(sb.ToString()).Trim(' ', '-', '|');
+                return HasVisible(cleaned) ? cleaned : src;
+
+                static bool IsNoiseTag(ReadOnlySpan<char> tag)
+                {
+                    var lookup = TrackNoiseWords.GetAlternateLookup<ReadOnlySpan<char>>();
+                    var words = 0;
+
+                    while (!tag.IsEmpty)
+                    {
+                        var start = 0;
+                        while (start < tag.Length && IsNoiseSep(tag[start]))
+                            start++;
+                        tag = tag[start..];
+                        if (tag.IsEmpty)
+                            break;
+
+                        var len = 0;
+                        while (len < tag.Length && !IsNoiseSep(tag[len]))
+                            len++;
+
+                        if (!lookup.Contains(tag[..len]))
+                            return false;
+
+                        words++;
+                        tag = tag[len..];
+                    }
+
+                    return words > 0;
+                }
+
+                static bool IsNoiseSep(char ch) => char.IsWhiteSpace(ch) || ch is '-' or '|' or ',';
+            }
+
+            public static string CleanTrackAuthor(string? author)
+            {
+                if (!HasVisible(author))
+                    return "";
+
+                var a = CollapseSpaces(author);
+                if (a.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase))
+                    a = a[..^8].Trim();
+
+                return !HasVisible(a)
+                    || a.Equals("unknown", StringComparison.OrdinalIgnoreCase)
+                    || a.Equals("unknown artist", StringComparison.OrdinalIgnoreCase)
+                    ? ""
+                    : a;
+            }
+
+            public static string TrackLabel(string? author, string? title, string? url, int maxAuthor = 0, int maxTitle = 0)
+            {
+                var a = CleanTrackAuthor(author);
+                if (a.Length == 0)
+                    a = null;
+
+                var t = HasVisible(title) ? CleanTrackTitle(title) : null;
+
+                if (a is not null && t is not null && t.Length <= 500)
+                {
+                    try
+                    {
+                        if (TrackSeparatorRegex.Matches(t) is { Count: > 0 } matches)
+                        {
+                            var ca = Compact(a);
+                            if (ca.Length > 0)
+                            {
+                                var (l, r) = SplitPart(t, matches[0]);
+                                var cl = HasVisible(l) && HasVisible(r) ? Compact(l) : "";
+
+                                if (cl.Length > 0 && (cl == ca || HasToken(l, a) || (cl.Length >= 3 && ca.Length > cl.Length && ca.StartsWith(cl, StringComparison.Ordinal) && cl.Length * 2 >= ca.Length)))
+                                {
+                                    a = cl == ca ? a : l;
+                                    t = r;
+                                }
+                                else
+                                {
+                                    var (tl, tr) = matches.Count > 1 || cl.Length == 0 ? SplitPart(t, matches[^1]) : (l, r);
+                                    if (HasVisible(tl) && HasVisible(tr) && Compact(tr) == ca)
+                                        t = tl;
+                                }
+                            }
+                        }
+                    }
+                    catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { }
+                }
+
+                if (maxAuthor > 0 && a is not null) a = Truncate(a, maxAuthor);
+                if (maxTitle > 0 && t is not null) t = Truncate(t, maxTitle);
+
+                var link = TrackLink(t, url);
+                return a is not null ? $"{a} - {link}" : link;
+
+                static (string Left, string Right) SplitPart(string s, System.Text.RegularExpressions.Match m) =>
+                    (s[..m.Index].Trim(), s[(m.Index + m.Length)..].TrimStart(' ', '-', '–', '—', '|', ':').Trim());
+
+                static string Compact(string s) => string.Create(s.Length, s, (dst, src) =>
+                {
+                    var n = 0;
+                    foreach (var c in src)
+                        if (char.IsLetterOrDigit(c))
+                            dst[n++] = char.ToLowerInvariant(c);
+                }).TrimEnd('\0');
+
+                static bool HasToken(string h, string n)
+                {
+                    for (var i = 0; (i = h.IndexOf(n, i, StringComparison.OrdinalIgnoreCase)) >= 0; i += n.Length)
+                        if ((i == 0 || !char.IsLetterOrDigit(h[i - 1])) && (i + n.Length == h.Length || !char.IsLetterOrDigit(h[i + n.Length])))
+                            return true;
+                    return false;
+                }
             }
 
             public static string Percent(double value, int digits) =>
@@ -350,22 +548,10 @@ namespace sblngavnav6.Common
                     : Text.FirstMeaningfulLine(error, "-", max);
             }
 
-            public static string AgentSignature(string token, string path, string stamp) =>
-                Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(
-                    System.Text.Encoding.UTF8.GetBytes(token ?? ""),
-                    System.Text.Encoding.UTF8.GetBytes($"GET\n{path}\n{stamp}")));
-
-            public static void SignAgent(HttpRequestMessage request, Uri baseUri, string route, string token)
-            {
-                var stamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
-                var path = new Uri(baseUri, route).GetComponents(UriComponents.PathAndQuery, UriFormat.UriEscaped);
-                request.Headers.Add("X-Ragent-Ts", stamp);
-                request.Headers.Add("X-Ragent-Sig", AgentSignature(token, path, stamp));
-            }
-
             public sealed record ApiResponse(bool Ok, System.Net.HttpStatusCode? Status, string Body, string Error)
             {
                 public HttpRequestError? Failure { get; init; }
+                public TimeSpan? RetryAfter { get; init; }
 
                 public static ApiResponse Fail(string error) => new(false, null, null, error);
             }
@@ -387,6 +573,7 @@ namespace sblngavnav6.Common
                     return ApiResponse.Fail($"{label} URL невалидный: {baseUrl}");
 
                 var client = factory.CreateClient(label);
+                client.Timeout = Timeout.InfiniteTimeSpan;
                 client.BaseAddress = baseUri;
 
                 using var request = new HttpRequestMessage(method, route);
@@ -400,11 +587,22 @@ namespace sblngavnav6.Common
                     using var response = await client.SendAsync(request, cts.Token).ConfigureAwait(false);
                     var body = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
 
+                    TimeSpan? retryAfter = null;
+                    if (response.Headers.RetryAfter is { } header)
+                    {
+                        var delta = header.Delta ?? (header.Date is { } dt ? dt - DateTimeOffset.UtcNow : null);
+                        if (delta.HasValue)
+                            retryAfter = delta.Value < TimeSpan.Zero ? TimeSpan.Zero : delta.Value;
+                    }
+
                     return new ApiResponse(
                         response.IsSuccessStatusCode,
                         response.StatusCode,
                         body,
-                        response.IsSuccessStatusCode ? null : $"HTTP {(int)response.StatusCode}");
+                        response.IsSuccessStatusCode ? null : $"HTTP {(int)response.StatusCode}")
+                    {
+                        RetryAfter = retryAfter
+                    };
                 }
                 catch (HttpRequestException ex)
                 {
@@ -542,25 +740,73 @@ namespace sblngavnav6.Common
                 if (string.IsNullOrWhiteSpace(input))
                     return false;
 
-                var parts = input.Trim().Split(':', StringSplitOptions.RemoveEmptyEntries);
+                var parts = input.Trim().Split(':');
                 if (parts.Length is < 2 or > 3)
                     return false;
 
                 int hours = 0, minutes, seconds;
 
-                if (parts.Length == 3 && !int.TryParse(parts[0], out hours))
+                if (parts.Length == 3 && !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out hours))
                     return false;
 
                 var offset = parts.Length == 3 ? 1 : 0;
 
-                if (!int.TryParse(parts[offset], out minutes) || !int.TryParse(parts[offset + 1], out seconds))
+                if (!int.TryParse(parts[offset], NumberStyles.None, CultureInfo.InvariantCulture, out minutes)
+                    || !int.TryParse(parts[offset + 1], NumberStyles.None, CultureInfo.InvariantCulture, out seconds))
                     return false;
 
-                if (hours < 0 || minutes is < 0 or > 59 || seconds is < 0 or > 59)
+                if (hours is < 0 or > 9999 || minutes is < 0 or > 59 || seconds is < 0 or > 59)
                     return false;
 
                 result = new TimeSpan(hours, minutes, seconds);
                 return true;
+            }
+
+            public static bool TryParseSeek(string input, TimeSpan current, out TimeSpan result)
+            {
+                result = default;
+
+                if (string.IsNullOrWhiteSpace(input))
+                    return false;
+
+                var trimmed = input.Trim();
+
+                if (trimmed[0] is '+' or '-')
+                {
+                    var sign = trimmed[0] == '+' ? 1 : -1;
+                    var rest = trimmed[1..].Trim();
+                    if (string.IsNullOrEmpty(rest))
+                        return false;
+
+                    TimeSpan delta;
+                    if (TryParseTimecode(rest, out delta))
+                    {
+                    }
+                    else if (rest.EndsWith('м') || rest.EndsWith('m') || rest.EndsWith('М') || rest.EndsWith('M'))
+                    {
+                        if (!int.TryParse(rest[..^1].Trim(), out var mins) || mins is < 0 or > 600_000)
+                            return false;
+                        delta = TimeSpan.FromMinutes(mins);
+                    }
+                    else
+                    {
+                        var secPart = rest.EndsWith('с') || rest.EndsWith('s') || rest.EndsWith('С') || rest.EndsWith('S')
+                            ? rest[..^1].Trim()
+                            : rest;
+                        if (!int.TryParse(secPart, out var secs) || secs is < 0 or > 36_000_000)
+                            return false;
+                        delta = TimeSpan.FromSeconds(secs);
+                    }
+
+                    var targetTicks = sign > 0
+                        ? (current.Ticks > TimeSpan.MaxValue.Ticks - delta.Ticks ? TimeSpan.MaxValue.Ticks : current.Ticks + delta.Ticks)
+                        : Math.Max(0, current.Ticks - delta.Ticks);
+
+                    result = TimeSpan.FromTicks(targetTicks);
+                    return true;
+                }
+
+                return TryParseTimecode(trimmed, out result);
             }
         }
 

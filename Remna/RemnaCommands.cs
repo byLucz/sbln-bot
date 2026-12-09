@@ -49,6 +49,14 @@ public class RemnaCommands : ModuleBase<SocketCommandContext>
     }
 
     [Frontier]
+    [Command("рв топ")]
+    [Alias("ремна топ")]
+    public async Task RemnaTop()
+    {
+        await ReplyAsync(embed: await RemnaPanelBuilder.BuildTopAsync(_remna));
+    }
+
+    [Frontier]
     [Discord.Commands.RequireOwner(ErrorMessage = "недостаточно прав")]
     [Command("рв тех")]
     [Alias("ремна тех")]
@@ -85,6 +93,56 @@ public class RemnaCommands : ModuleBase<SocketCommandContext>
             [embed],
             decorate: RemnaPanelBuilder.BuildAgentControls(_remna, nodes),
             scope: $"remna-agent:{Context.Channel.Id}:{Context.User.Id}");
+    }
+
+    [Frontier]
+    [Command("рв тспу")]
+    [Alias("ремна тспу")]
+    public async Task RemnaTspu([Remainder] string target = null)
+    {
+        if (!RemnaService.AgentConfigured)
+        {
+            await ReplyAsync(embed: await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, "не задан Ragent:Token"));
+            return;
+        }
+
+        var clean = string.IsNullOrWhiteSpace(target) ? null : target.Trim();
+        var active = (await _remna.AllNodesAsync()).Refs().Where(n => n.Node.IsConnected && !n.Node.IsDisabled).ToList();
+
+        if (active.Count == 0)
+        {
+            await ReplyAsync(embed: await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, "нет нод на связи"));
+            return;
+        }
+
+        if (clean is null)
+        {
+            var results = await _remna.TspuAllAsync(active);
+            await ReplyAsync(embed: RemnaPanelBuilder.BuildTspuAllEmbed(_remna, results));
+            return;
+        }
+
+        if (!clean.Contains('.', StringComparison.Ordinal) && !clean.Contains(':', StringComparison.Ordinal))
+        {
+            var matches = active.Where(n => string.Equals(n.Node.Name, clean, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count == 0)
+                matches = active.Where(n => n.Node.Name?.Contains(clean, StringComparison.OrdinalIgnoreCase) == true).ToList();
+
+            if (matches.Count == 1)
+            {
+                var nodeScan = await _remna.TspuAsync(matches[0].Node, matches[0].Node.Address, matches[0].Node.Snis.Take(3));
+                await ReplyAsync(embed: nodeScan.Ok
+                    ? RemnaPanelBuilder.BuildTspuTargetEmbed($"{matches[0].Node.DisplayName} ({matches[0].Node.Address})", nodeScan.Data)
+                    : await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, nodeScan.Error));
+                return;
+            }
+        }
+
+        var runner = active[0];
+        var res = await _remna.TspuAsync(runner.Node, clean);
+        await ReplyAsync(embed: res.Ok
+            ? RemnaPanelBuilder.BuildTspuTargetEmbed(clean, res.Data)
+            : await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, res.Error));
     }
 
     private async Task<RemnaNodeRef> FindNodeAsync(string node, string action)
@@ -149,6 +207,40 @@ public class RemnaInteractions : InteractionModuleBase<IInteractionContext>
     {
         await DeferAsync(ephemeral: true);
         await FollowupAsync(embed: await RemnaPanelBuilder.BuildDiagnosticsAsync(_remna, _store), ephemeral: true);
+    }
+
+    [RequireDevAccessInteraction]
+    [ComponentInteraction("remna_top")]
+    public async Task Top()
+    {
+        await DeferAsync(ephemeral: true);
+        await FollowupAsync(embed: await RemnaPanelBuilder.BuildTopAsync(_remna), ephemeral: true);
+    }
+
+    [RequireDevAccessInteraction]
+    [ComponentInteraction("remna_tspu")]
+    public async Task CheckTspuAll()
+    {
+        await DeferAsync(ephemeral: true);
+
+        if (!RemnaService.AgentConfigured)
+        {
+            await FollowupAsync(embed: await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, "не задан Ragent:Token"), ephemeral: true);
+            return;
+        }
+
+        var progress = await FollowupAsync(embed: EmbedHandler.Simple(
+            RemnaWatchService.AgentName,
+            $"🛡️ {RemnaWatchService.AgentName} проверяет ноды на Cheburcheck...",
+            Color.DarkBlue,
+            EmbedHandler.LoisFooter), ephemeral: true);
+
+        var nodes = (await _remna.AllNodesAsync()).Refs().Where(n => n.Node.IsConnected && !n.Node.IsDisabled).ToList();
+        var embed = nodes.Count == 0
+            ? await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, "нет нод на связи")
+            : RemnaPanelBuilder.BuildTspuAllEmbed(_remna, await _remna.TspuAllAsync(nodes));
+
+        await progress.ModifyAsync(properties => properties.Embed = embed);
     }
 
     [RequireDevAccessInteraction]
@@ -273,10 +365,10 @@ public class RemnaInteractions : InteractionModuleBase<IInteractionContext>
             var result = await _remna.AgentCleanAsync(node.Data);
             var embed = result is { Ok: true, Data.Ok: true }
                 ? EmbedHandler.Simple(RemnaWatchService.AgentName,
-                    $"🧹 {node.Data.DisplayName}: освобождено {CommonUtils.Text.Bytes(result.Data.Freed)}, свободно {CommonUtils.Text.Bytes(result.Data.Free)}",
+                    $"🧹 {node.Data.DisplayName}: освобождено {Utils.Text.Bytes(result.Data.Freed)}, свободно {Utils.Text.Bytes(result.Data.Free)}",
                     Color.Green, EmbedHandler.LoisFooter)
                 : await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, result.Error ?? result.Data?.Error ?? "очистка не удалась");
-            await (progress is RestFollowupMessage followup ? followup.ModifyAsync(properties => properties.Embed = embed) : progress.ModifyAsync(properties => properties.Embed = embed));
+            await progress.ModifyAsync(properties => properties.Embed = embed);
             return;
         }
 
@@ -289,7 +381,19 @@ public class RemnaInteractions : InteractionModuleBase<IInteractionContext>
             var embed = scan.Ok
                 ? RemnaPanelBuilder.BuildScanEmbed(_remna, new RemnaNodeRef(server, node.Data), current, scan.Data)
                 : await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, scan.Error);
-            await (progress is RestFollowupMessage followup ? followup.ModifyAsync(properties => properties.Embed = embed) : progress.ModifyAsync(properties => properties.Embed = embed));
+            await progress.ModifyAsync(properties => properties.Embed = embed);
+            return;
+        }
+
+        if (action == "tspu")
+        {
+            var progress = await FollowupAsync(embed: EmbedHandler.Simple(RemnaWatchService.AgentName,
+                $"🛡️ {RemnaWatchService.AgentName} на {node.Data.DisplayName} проверяет ТСПУ", Color.DarkBlue, EmbedHandler.LoisFooter), ephemeral: true);
+            var check = await _remna.TspuAsync(node.Data, node.Data.Address, node.Data.Snis.Take(3));
+            var embed = check.Ok
+                ? RemnaPanelBuilder.BuildTspuTargetEmbed($"{node.Data.DisplayName} ({node.Data.Address})", check.Data)
+                : await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, check.Error);
+            await progress.ModifyAsync(properties => properties.Embed = embed);
         }
     }
 

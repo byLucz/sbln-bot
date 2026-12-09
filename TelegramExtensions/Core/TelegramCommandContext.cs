@@ -32,4 +32,21 @@ public sealed class TelegramCommandContext
 
     public Task<Message> ReplyAsync(string text, ParseMode parseMode = ParseMode.None, ReplyMarkup? replyMarkup = null)
         => _frontier.ReplyAsync(text, parseMode, replyMarkup);
+
+    public Task<Message> ReplyWidgetAsync(string html, string? chatData = null, int? width = null, int? height = null,
+        ReplyMarkup? replyMarkup = null)
+    {
+        TelegramWidget.ValidateHtml(html);
+        TelegramWidget.EnsureDataLimit(chatData);
+        return Bot.SendWidget(
+            Message.Chat.Id,
+            html,
+            messageThreadId: Message.MessageThreadId,
+            width: width,
+            height: height,
+            chatData: chatData,
+            replyParameters: new ReplyParameters { MessageId = Message.Id },
+            replyMarkup: replyMarkup,
+            cancellationToken: CancellationToken);
+    }
 }

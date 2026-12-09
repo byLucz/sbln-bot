@@ -96,19 +96,38 @@ namespace sblngavnav6.Common
             if (spec.Timestamp is { } timestamp)
                 builder.WithTimestamp(timestamp);
 
+            var remaining = MaxTotal
+                          - (builder.Title?.Length ?? 0)
+                          - (builder.Footer?.Text?.Length ?? 0)
+                          - (builder.Author?.Name?.Length ?? 0);
+
             if (spec.Fields is { Count: > 0 })
             {
                 foreach (var field in spec.Fields.Take(MaxFields))
                 {
-                    builder.AddField(
-                        Fit(Fallback(field.Name, "-"), MaxFieldName),
-                        Fit(Fallback(field.Value, "-"), MaxFieldValue),
-                        field.Inline);
+                    if (remaining < 2)
+                        break;
+
+                    var name = Fit(Fallback(field.Name, "-"), Math.Min(MaxFieldName, remaining - 1));
+                    if (string.IsNullOrEmpty(name))
+                        name = "-";
+
+                    var valueLimit = Math.Min(MaxFieldValue, remaining - name.Length);
+                    var value = Fit(Fallback(field.Value, "-"), valueLimit);
+                    if (string.IsNullOrEmpty(value))
+                        break;
+
+                    remaining -= name.Length + value.Length;
+                    builder.AddField(name, value, field.Inline);
                 }
             }
 
-            if (!string.IsNullOrWhiteSpace(spec.Description))
-                builder.WithDescription(Fit(spec.Description, DescriptionBudget(builder)));
+            if (!string.IsNullOrWhiteSpace(spec.Description) && remaining > 0)
+            {
+                var description = Fit(spec.Description, Math.Min(MaxDescription, remaining));
+                if (!string.IsNullOrEmpty(description))
+                    builder.WithDescription(description);
+            }
 
             return builder;
         }
@@ -117,23 +136,8 @@ namespace sblngavnav6.Common
 
         public static Task<Embed> BuildAsync(EmbedSpec spec) => Task.FromResult(Build(spec));
 
-        private static int DescriptionBudget(EmbedBuilder builder)
-        {
-            var used = (builder.Title?.Length ?? 0)
-                     + (builder.Footer?.Text?.Length ?? 0)
-                     + (builder.Author?.Name?.Length ?? 0)
-                     + builder.Fields.Sum(field => (field.Name?.ToString()?.Length ?? 0) + (field.Value?.ToString()?.Length ?? 0));
-
-            return Math.Clamp(MaxTotal - used, 0, MaxDescription);
-        }
-
-        private static string Fit(string value, int limit)
-        {
-            if (string.IsNullOrEmpty(value) || value.Length <= limit)
-                return value;
-
-            return limit <= 1 ? value[..limit] : value[..(limit - 1)] + "…";
-        }
+        private static string Fit(string value, int limit) =>
+            Utils.Text.FitUnicode(value, limit);
 
         public static string Link(string url)
         {

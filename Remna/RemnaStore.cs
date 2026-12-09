@@ -9,8 +9,17 @@ public sealed class RemnaStore : IDisposable
     public static readonly TimeSpan HistoryWindow = TimeSpan.FromHours(24);
 
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly string _path = Path.Combine(CommonUtils.DataDir, "remna.json");
+    private readonly string _path;
     private RemnaState _state;
+
+    public RemnaStore() : this(Path.Combine(Utils.DataDir, "remna.json"))
+    {
+    }
+
+    internal RemnaStore(string path)
+    {
+        _path = path;
+    }
 
     public void Dispose() => _gate.Dispose();
 
@@ -96,6 +105,60 @@ public sealed class RemnaStore : IDisposable
     public Task<bool> HasOpenIncidentAsync(RemnaServer server, string uuid)
         => ReadAsync(state => state.Incidents.Any(i => i.Server == server.Url && i.Uuid == uuid && i.End is null));
 
+    public async Task<string> TrackXrayVersionAsync(string key, string version)
+    {
+        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(version))
+            return null;
+
+        string changedFrom = null;
+        await WriteAsync(state =>
+        {
+            state.XrayVersions ??= [];
+            if (!state.XrayVersions.TryGetValue(key, out var previous))
+            {
+                state.XrayVersions[key] = version;
+                return true;
+            }
+
+            if (string.Equals(previous, version, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            changedFrom = previous;
+            state.XrayVersions[key] = version;
+            return true;
+        });
+
+        return changedFrom;
+    }
+
+    public async Task<bool> MarkDiskAlertAsync(string key, DateTimeOffset now, TimeSpan cooldown)
+    {
+        var due = false;
+        await WriteAsync(state =>
+        {
+            state.DiskAlerts ??= [];
+            due = !state.DiskAlerts.TryGetValue(key, out var last) || now - last >= cooldown;
+            if (due)
+                state.DiskAlerts[key] = now;
+            return due;
+        });
+        return due;
+    }
+
+    public async Task<bool> ClearDiskAlertAsync(string key)
+    {
+        var removed = false;
+        await WriteAsync(state =>
+        {
+            if (state.DiskAlerts is null || !state.DiskAlerts.Remove(key))
+                return false;
+
+            removed = true;
+            return true;
+        });
+        return removed;
+    }
+
     private async Task<T> ReadAsync<T>(Func<RemnaState, T> read)
     {
         await _gate.WaitAsync();
@@ -126,7 +189,7 @@ public sealed class RemnaStore : IDisposable
             await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(state, RemnaJsonContext.Default.RemnaState));
             File.Move(temp, _path, overwrite: true);
         }
-        catch (Exception ex) when (CommonUtils.IsIoFailure(ex))
+        catch (Exception ex) when (Utils.IsIoFailure(ex))
         {
             await LoggingService.LogErrorAsync("REMNA", $"Не удалось сохранить {_path}", ex);
         }
@@ -147,7 +210,7 @@ public sealed class RemnaStore : IDisposable
                 ? JsonSerializer.Deserialize(File.ReadAllText(_path), RemnaJsonContext.Default.RemnaState) ?? new RemnaState()
                 : new RemnaState();
         }
-        catch (Exception ex) when (ex is JsonException || CommonUtils.IsIoFailure(ex))
+        catch (Exception ex) when (ex is JsonException || Utils.IsIoFailure(ex))
         {
             _ = LoggingService.LogErrorAsync("REMNA", $"Не удалось прочитать {_path}, начинаю с пустого состояния", ex);
             _state = new RemnaState();

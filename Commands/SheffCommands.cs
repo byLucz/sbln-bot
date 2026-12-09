@@ -1,10 +1,10 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using Discord.Interactions;
 using DiscordTelegramFrontier;
 using sblngavnav6.Common;
 using sblngavnav6.Data;
-using static sblngavnav6.Common.CommonUtils.Chat;
+using static sblngavnav6.Common.Utils.Chat;
 
 namespace sblngavnav6.Commands
 {

@@ -1,4 +1,4 @@
-﻿using sblngavnav6.Common;
+using sblngavnav6.Common;
 using sblngavnav6.Data;
 using System.Net;
 using System.Net.Http.Headers;
@@ -80,7 +80,7 @@ public sealed class PgApiService
         if (authRequired && string.IsNullOrWhiteSpace(Global.Vars.Cfg.pgApiToken))
             return PgApiResult.Fail("Токен не задан или протух");
 
-        var response = await CommonUtils.Web.SendAsync(
+        var response = await Utils.Web.SendAsync(
             _httpClientFactory, "PG API", Global.Vars.Cfg.pgApiBaseUrl, method, route, Timeout,
             request =>
             {
@@ -95,7 +95,7 @@ public sealed class PgApiService
         return new PgApiResult(
             response.Ok,
             response.Status,
-            string.IsNullOrWhiteSpace(response.Body) ? "(пустой ответ)" : CommonUtils.Text.Truncate(response.Body, MaxBodyLength),
+            string.IsNullOrWhiteSpace(response.Body) ? "(пустой ответ)" : Utils.Text.Truncate(response.Body, MaxBodyLength),
             response.Error);
     }
 }

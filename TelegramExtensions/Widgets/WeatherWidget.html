@@ -1,0 +1,162 @@
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:13px/1.35 system-ui,-apple-system,sans-serif;color:#f5f8ff;background:transparent;-webkit-font-smoothing:antialiased}
+.w{position:relative;overflow:hidden;border-radius:16px;padding:14px;background:linear-gradient(150deg,var(--a),var(--b));box-shadow:inset 0 1px 0 rgba(255,255,255,.22)}
+.w::before{content:"";position:absolute;right:-34px;top:-34px;width:140px;height:140px;border-radius:50%;background:radial-gradient(circle,var(--g),transparent 70%);pointer-events:none}
+.t-sun{--a:#1c5ec7;--b:#4a9be8;--g:rgba(255,214,92,.45)}
+.t-night{--a:#0f1730;--b:#233362;--g:rgba(138,166,255,.28)}
+.t-cloud{--a:#2e415e;--b:#536b8a;--g:rgba(210,228,248,.26)}
+.t-rain{--a:#172a46;--b:#2a5178;--g:rgba(110,195,255,.28)}
+.t-storm{--a:#16172d;--b:#372c5c;--g:rgba(196,138,255,.32)}
+.t-snow{--a:#294970;--b:#5b82ab;--g:rgba(235,247,255,.4)}
+.t-mist{--a:#364552;--b:#637585;--g:rgba(220,232,240,.28)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:rgba(245,248,255,.78);margin-bottom:6px;position:relative}
+.kick{font-weight:700;letter-spacing:.04em;text-transform:uppercase;opacity:.85}
+.sunbar{padding:2px 8px;border-radius:99px;background:rgba(255,255,255,.12);font-variant-numeric:tabular-nums;white-space:nowrap}
+.hero{display:flex;justify-content:space-between;align-items:center;gap:10px;position:relative}
+.city{font-size:17px;font-weight:700;line-height:1.2;margin-bottom:2px}
+.temp{font-size:44px;font-weight:700;line-height:1;letter-spacing:-1.5px;font-variant-numeric:tabular-nums}
+.desc{font-size:13px;font-weight:500;margin-top:4px}
+.sub{font-size:11.5px;color:rgba(245,248,255,.76);margin-top:2px;font-variant-numeric:tabular-nums}
+.ico{width:60px;height:60px;flex:0 0 60px;display:flex;align-items:center;justify-content:center;animation:flt 4.5s ease-in-out infinite;filter:drop-shadow(0 6px 12px rgba(0,0,0,.25))}
+@keyframes flt{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+.tabs{display:flex;gap:4px;margin:12px 0 10px;padding:3px;border-radius:10px;background:rgba(0,0,0,.18);position:relative}
+.tab{flex:1;border:0;border-radius:8px;padding:6px 8px;font:600 12px/1.2 inherit;color:rgba(245,248,255,.78);background:transparent;cursor:pointer;transition:background .18s,color .18s}
+.tab.on{background:rgba(255,255,255,.22);color:#fff;box-shadow:0 1px 4px rgba(0,0,0,.18)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.tile{padding:8px 10px;border-radius:11px;background:rgba(255,255,255,.11);border:1px solid rgba(255,255,255,.12)}
+.tl{font-size:10.5px;text-transform:uppercase;letter-spacing:.03em;color:rgba(245,248,255,.7);margin-bottom:2px}
+.tv{font-size:13.5px;font-weight:700;font-variant-numeric:tabular-nums}
+.ts{font-size:11px;color:rgba(245,248,255,.75);margin-top:1px}
+.barbg{height:4px;border-radius:99px;background:rgba(255,255,255,.18);margin-top:5px;overflow:hidden}
+.barfg{height:100%;border-radius:99px;background:linear-gradient(90deg,#7ce3ff,#fff)}
+.hlist{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.hcard{display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 4px;border-radius:10px;background:rgba(255,255,255,.11);border:1px solid rgba(255,255,255,.1);text-align:center}
+.ht{font-size:10.5px;color:rgba(245,248,255,.75);font-variant-numeric:tabular-nums}
+.hs{width:26px;height:26px}
+.htmp{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}
+.hpop{font-size:10px;color:#9ee3ff;font-weight:600}
+.spark{width:100%;height:34px;margin-bottom:6px;display:block}
+.dlist{display:flex;flex-direction:column;gap:6px}
+.drow{display:grid;grid-template-columns:52px 24px 30px 30px 1fr 30px;align-items:center;gap:6px;padding:7px 9px;border-radius:10px;background:rgba(255,255,255,.11);font-variant-numeric:tabular-nums}
+.dd{font-size:12px;font-weight:600}
+.di{width:22px;height:22px}
+.dpop{font-size:10.5px;color:#9ee3ff;font-weight:600;text-align:right}
+.dmin{font-size:12px;color:rgba(245,248,255,.72);text-align:right}
+.dmax{font-size:12px;font-weight:700;text-align:right}
+.rtrack{position:relative;height:5px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}
+.rfill{position:absolute;top:0;bottom:0;border-radius:99px;background:linear-gradient(90deg,#64d2ff,#ffd166,#ff7b54)}
+.foot{margin-top:10px;font-size:10.5px;color:rgba(245,248,255,.65);display:flex;justify-content:space-between}
+[hidden]{display:none!important}
+</style>
+<div id="app" class="w t-sun"></div>
+<script>
+const W=window.TelegramWidget,app=document.getElementById('app');
+let tab=0,last=null;
+function el(p,t,c,txt){const n=document.createElement(t);if(c)n.className=c;if(txt!=null)n.textContent=txt;p.appendChild(n);return n;}
+function thm(c){c=c||'01d';const k=c.slice(0,2);if(k==='01')return c.endsWith('n')?'t-night':'t-sun';if(k==='09'||k==='10')return't-rain';if(k==='11')return't-storm';if(k==='13')return't-snow';if(k==='50')return't-mist';return't-cloud';}
+function svg(c,sz){
+  c=c||'01d';const k=c.slice(0,2),n=c.endsWith('n');
+  const sun='<circle cx="24" cy="24" r="9" fill="#ffd84d"/><g stroke="#ffd84d" stroke-width="2.4" stroke-linecap="round"><path d="M24 6v4M24 38v4M6 24h4M38 24h4M11.3 11.3l2.8 2.8M33.9 33.9l2.8 2.8M36.7 11.3l-2.8 2.8M14.1 33.9l-2.8 2.8"/></g>';
+  const moon='<path d="M29 11a12 12 0 1 0 9 19.6A11 11 0 0 1 29 11Z" fill="#ffe694"/>';
+  const cld='<path d="M15 34h19a7 7 0 0 0 .8-13.9A10 10 0 0 0 15.5 18a8 8 0 0 0-.5 16Z" fill="#f3f7ff"/>';
+  const cld2='<path d="M12 32h18a6 6 0 0 0 .6-12A8.5 8.5 0 0 0 14 18a6.8 6.8 0 0 0-2 14Z" fill="#dce7f5"/>';
+  const drops='<g stroke="#74d4ff" stroke-width="2.4" stroke-linecap="round"><path d="M17 37l-2 5M24 37l-2 5M31 37l-2 5"/></g>';
+  const bolt='<path d="M25 32l-4 7h4l-2 6 7-8h-4l2-5Z" fill="#ffd84d"/>';
+  const snow='<g fill="#e6f5ff"><circle cx="17" cy="39" r="2"/><circle cx="24" cy="41" r="2"/><circle cx="31" cy="39" r="2"/></g>';
+  const mist='<g stroke="#d8e6f3" stroke-width="2.6" stroke-linecap="round"><path d="M10 19h28M8 26h32M12 33h24"/></g>';
+  let b=cld;
+  if(k==='01')b=n?moon:sun;
+  else if(k==='02'||k==='10')b=(n?'<g transform="translate(8,-5) scale(.62)">'+moon+'</g>':'<g transform="translate(9,-5) scale(.62)">'+sun+'</g>')+cld+(k==='10'?drops:'');
+  else if(k==='03')b=cld;
+  else if(k==='04')b='<g transform="translate(5,-4) scale(.86)" opacity=".75">'+cld2+'</g>'+cld;
+  else if(k==='09')b=cld+drops;
+  else if(k==='11')b=cld+bolt;
+  else if(k==='13')b=cld+snow;
+  else if(k==='50')b=mist;
+  return '<svg viewBox="0 0 48 48" width="'+sz+'" height="'+sz+'">'+b+'</svg>';
+}
+function sg(v){return(v>0?'+':'')+v+'°';}
+function addTile(p,l,v,s,pct){
+  const t=el(p,'div','tile');
+  el(t,'div','tl',l);
+  el(t,'div','tv',v);
+  if(s)el(t,'div','ts',s);
+  if(pct!=null){const b=el(t,'div','barbg');el(b,'div','barfg').style.width=Math.max(0,Math.min(100,pct))+'%';}
+}
+function render(d){
+  if(d)last=d;else d=last;
+  if(!d)return;
+  app.className='w '+thm(d.i);
+  app.innerHTML='';
+  const top=el(app,'div','top');
+  el(top,'span','kick','sbln погода');
+  if(d.sr&&d.ss)el(top,'span','sunbar','↑ '+d.sr+' / ↓ '+d.ss);
+  const hero=el(app,'div','hero');
+  const left=el(hero,'div');
+  el(left,'div','city',d.p||'Город');
+  el(left,'div','temp',sg(d.t));
+  el(left,'div','desc',d.d||'');
+  el(left,'div','sub','ощущается '+sg(d.f)+' / '+sg(d.mn)+'..'+sg(d.mx));
+  const ic=el(hero,'div','ico');ic.innerHTML=svg(d.i,56);
+  const hasH=Array.isArray(d.h)&&d.h.length>0,hasD=Array.isArray(d.dy)&&d.dy.length>0;
+  if(!hasH&&!hasD)tab=0;
+  if(hasH||hasD){
+    const tabs=el(app,'div','tabs');
+    const items=[['Сейчас',0]];
+    if(hasH)items.push(['24 часа',1]);
+    if(hasD)items.push(['5 дней',2]);
+    for(const[lbl,id]of items){
+      const b=el(tabs,'button','tab'+(tab===id?' on':''),lbl);
+      b.type='button';
+      b.onclick=()=>{tab=id;render();};
+    }
+  }
+  const p0=el(app,'div','grid');p0.hidden=tab!==0;
+  addTile(p0,'Ветер',d.w||'0 м/с',d.g?'порывы '+d.g:null);
+  addTile(p0,'Влажность',(d.hu??0)+'%',null,d.hu??0);
+  addTile(p0,'Давление',(d.pr??0)+' мм рт. ст.');
+  addTile(p0,'Облачность',(d.cl??0)+'%',null,d.cl??0);
+  addTile(p0,'Видимость',d.vi||'нет данных');
+  addTile(p0,'Восход / Закат',(d.sr||'-')+' / '+(d.ss||'-'));
+  if(hasH){
+    const p1=el(app,'div');p1.hidden=tab!==1;
+    if(d.h.length>1){
+      const ts=d.h.map(x=>x[1]),lo=Math.min(...ts),hi=Math.max(...ts),sp=Math.max(1,hi-lo);
+      const pts=ts.map((v,idx)=>((idx/(ts.length-1))*280+10).toFixed(1)+','+(28-((v-lo)/sp)*20).toFixed(1)).join(' ');
+      const spk=el(p1,'div');
+      spk.innerHTML='<svg class="spark" viewBox="0 0 300 34" preserveAspectRatio="none"><polyline fill="none" stroke="rgba(255,255,255,.85)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="'+pts+'"/></svg>';
+    }
+    const hl=el(p1,'div','hlist');
+    for(const s of d.h){
+      const c=el(hl,'div','hcard');
+      el(c,'div','ht',s[0]);
+      const hi=el(c,'div','hs');hi.innerHTML=svg(s[3],24);
+      el(c,'div','htmp',sg(s[1]));
+      el(c,'div','hpop',s[2]>0?'💧'+s[2]+'%':'');
+    }
+  }
+  if(hasD){
+    const p2=el(app,'div','dlist');p2.hidden=tab!==2;
+    const gMin=Math.min(...d.dy.map(x=>x[1])),gMax=Math.max(...d.dy.map(x=>x[2])),gSpan=Math.max(1,gMax-gMin);
+    for(const s of d.dy){
+      const r=el(p2,'div','drow');
+      el(r,'div','dd',s[0]);
+      const di=el(r,'div','di');di.innerHTML=svg(s[4],20);
+      el(r,'div','dpop',s[3]>0?s[3]+'%':'');
+      el(r,'div','dmin',sg(s[1]));
+      const tr=el(r,'div','rtrack'),fl=el(tr,'div','rfill');
+      const l=((s[1]-gMin)/gSpan)*100,w=Math.max(8,((s[2]-s[1])/gSpan)*100);
+      fl.style.left=l.toFixed(1)+'%';fl.style.width=Math.min(100-l,w).toFixed(1)+'%';
+      el(r,'div','dmax',sg(s[2]));
+    }
+  }
+  const ft=el(app,'div','foot');
+  el(ft,'span',null,'powered by openweathermap');
+  el(ft,'span',null,d.p||'');
+}
+function load(){
+  try{render(JSON.parse(W.chatData||'{}'));}catch{}
+}
+if(W){W.onEvent('chatDataChanged',load);load();W.ready();}
+</script>

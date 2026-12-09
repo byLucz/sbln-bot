@@ -1,4 +1,4 @@
-﻿using Discord;
+using Discord;
 using Discord.Commands;
 using Discord.Interactions;
 using Discord.WebSocket;
@@ -7,9 +7,9 @@ using sblngavnav6.Core;
 using sblngavnav6.Data;
 using sblngavnav6.Services;
 using System.Collections.Concurrent;
-using static sblngavnav6.Common.CommonUtils.Chat;
-using static sblngavnav6.Common.CommonUtils.Text;
-using static sblngavnav6.Common.CommonUtils.Time;
+using static sblngavnav6.Common.Utils.Chat;
+using static sblngavnav6.Common.Utils.Text;
+using static sblngavnav6.Common.Utils.Time;
 using static sblngavnav6.Data.DataRoots;
 
 namespace sblngavnav6.PPM
@@ -98,7 +98,6 @@ namespace sblngavnav6.PPM
         });
     }
 
-    [RequireDevAccess]
     public class PpmCommands : ModuleBase<SocketCommandContext>
     {
         private readonly PaginatorService _pager;
@@ -112,6 +111,7 @@ namespace sblngavnav6.PPM
             _commandHandler = commandHandler;
         }
 
+        [RequireGuild]
         [Command("почта")]
         public async Task SendMailAsync(SocketGuildUser user = null, [Remainder] string message = null)
         {
@@ -207,6 +207,7 @@ namespace sblngavnav6.PPM
             return (false, text);
         }
 
+        [RequireDevAccess]
         [Command("печкин")]
         [Alias("ппм", "емейл")]
 

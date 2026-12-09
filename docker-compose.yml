@@ -11,6 +11,7 @@ services:
     network_mode: ${SBLN_NETWORK_MODE:-bridge}
     restart: ${SBLN_RESTART:-unless-stopped}
     init: true
+    mem_limit: ${SBLN_MEM_LIMIT:-1536m}
     stop_grace_period: 30s
     environment:
       TZ: ${SBLN_TZ:-Europe/Moscow}

@@ -1,6 +1,7 @@
 ﻿using MySqlConnector;
 using sblngavnav6.Data;
 using sblngavnav6.Services;
+using System.Collections.Concurrent;
 
 namespace sblngavnav6.GVR
 {
@@ -12,74 +13,125 @@ namespace sblngavnav6.GVR
         private const int CommandTimeoutSeconds = 30;
         private const int BatchSize = 500;
 
+        private readonly ConcurrentDictionary<ulong, long> _revisions = new();
         private int _warned;
-        private long _revision;
 
-        public long Revision => Volatile.Read(ref _revision);
+        public long GetRevision(ulong guildId) => _revisions.GetValueOrDefault(guildId);
 
-        public async Task<bool> LoadSettingsAsync(GVRConfig config, CancellationToken cancellationToken = default)
+        private void BumpRevision(ulong guildId) =>
+            _revisions.AddOrUpdate(guildId, 1, static (_, current) => current + 1);
+
+        public async Task<List<GVRConfig>> LoadAllSettingsAsync(CancellationToken cancellationToken = default)
         {
+            var result = new List<GVRConfig>();
             if (!await ReadyAsync().ConfigureAwait(false))
-                return false;
+                return result;
 
             try
             {
                 await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
-                await using var cmd = Command(conn, "SELECT step, word_count, collection, chance, random_words, verbal_abuse, interval_ms FROM settings WHERE id = 1");
+                await using var cmd = Command(conn, """
+                    SELECT guild_id, enabled, source_channel_id, step, word_count, collection,
+                           chance, demotivator_chance, random_words, verbal_abuse, interval_ms
+                      FROM guild_settings
+                    """);
                 await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
-                if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                    return false;
-
-                config.Step = (uint)reader.GetInt32(0);
-                config.Count = reader.GetInt32(1);
-                config.Collection = (uint)reader.GetInt32(2);
-                config.Chance = (uint)reader.GetInt32(3);
-                config.Rand = reader.GetBoolean(4);
-                config.VerbalAbuseBySheff = reader.GetBoolean(5);
-                config.IntervalMs = reader.GetInt32(6);
-
-                return true;
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    result.Add(new GVRConfig
+                    {
+                        GuildId = reader.GetUInt64(0),
+                        Enabled = reader.GetBoolean(1),
+                        SourceChannelId = reader.GetUInt64(2),
+                        Step = (uint)Math.Clamp(reader.GetInt32(3), 1, 15),
+                        Count = Math.Clamp(reader.GetInt32(4), 3, 50),
+                        Collection = (uint)Math.Clamp(reader.GetInt32(5), 0, 300),
+                        Chance = (uint)Math.Clamp(reader.GetInt32(6), 0, 100),
+                        DemotivatorChance = (uint)Math.Clamp(reader.GetInt32(7), 0, 100),
+                        Rand = reader.GetBoolean(8),
+                        VerbalAbuseBySheff = reader.GetBoolean(9),
+                        IntervalMs = GVRConfig.ClampIntervalMs(reader.GetInt32(10))
+                    });
+                }
             }
             catch (Exception ex)
             {
                 await LoggingService.LogWarningAsync(LogSource, $"Настройки не загружены: {ex.Message}");
-                return false;
             }
+
+            return result;
         }
 
         public async Task SaveSettingsAsync(GVRConfig config, CancellationToken cancellationToken = default)
         {
-            if (!await ReadyAsync().ConfigureAwait(false))
+            if (config is null || config.GuildId == 0 || !await ReadyAsync().ConfigureAwait(false))
                 return;
 
             try
             {
                 await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
                 await using var cmd = Command(conn, """
-                    UPDATE settings
-                       SET step = @step, word_count = @count, collection = @collection,
-                           chance = @chance, random_words = @rand, verbal_abuse = @abuse, interval_ms = @interval
-                     WHERE id = 1
+                    INSERT INTO guild_settings (
+                        guild_id, enabled, source_channel_id, step, word_count, collection,
+                        chance, demotivator_chance, random_words, verbal_abuse, interval_ms
+                    )
+                    VALUES (
+                        @guild, @enabled, @channel, @step, @count, @collection,
+                        @chance, @demot, @rand, @abuse, @interval
+                    )
+                    ON DUPLICATE KEY UPDATE
+                        enabled = VALUES(enabled),
+                        source_channel_id = VALUES(source_channel_id),
+                        step = VALUES(step),
+                        word_count = VALUES(word_count),
+                        collection = VALUES(collection),
+                        chance = VALUES(chance),
+                        demotivator_chance = VALUES(demotivator_chance),
+                        random_words = VALUES(random_words),
+                        verbal_abuse = VALUES(verbal_abuse),
+                        interval_ms = VALUES(interval_ms)
                     """);
 
+                cmd.Parameters.AddWithValue("@guild", config.GuildId);
+                cmd.Parameters.AddWithValue("@enabled", config.Enabled ? 1 : 0);
+                cmd.Parameters.AddWithValue("@channel", config.SourceChannelId);
                 cmd.Parameters.AddWithValue("@step", (int)config.Step);
                 cmd.Parameters.AddWithValue("@count", config.Count);
                 cmd.Parameters.AddWithValue("@collection", (int)config.Collection);
                 cmd.Parameters.AddWithValue("@chance", (int)config.Chance);
+                cmd.Parameters.AddWithValue("@demot", (int)config.DemotivatorChance);
                 cmd.Parameters.AddWithValue("@rand", config.Rand ? 1 : 0);
                 cmd.Parameters.AddWithValue("@abuse", config.VerbalAbuseBySheff ? 1 : 0);
-                cmd.Parameters.AddWithValue("@interval", config.IntervalMs);
+                cmd.Parameters.AddWithValue("@interval", GVRConfig.ClampIntervalMs(config.IntervalMs));
 
                 await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                await LoggingService.LogWarningAsync(LogSource, $"Настройки не сохранены: {ex.Message}");
+                await LoggingService.LogWarningAsync(LogSource, $"Настройки не сохранены (g={config.GuildId}): {ex.Message}");
             }
         }
 
-        public async Task<List<string>> LoadAsync(CancellationToken cancellationToken = default)
+        public async Task<List<string>> LoadAsync(ulong guildId, CancellationToken cancellationToken = default)
+        {
+            var lines = new List<string>();
+
+            if (guildId == 0 || !await ReadyAsync().ConfigureAwait(false))
+                return lines;
+
+            await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            await using var cmd = Command(conn, "SELECT content FROM messages WHERE guild_id = @g");
+            cmd.Parameters.AddWithValue("@g", guildId);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                lines.Add(reader.GetString(0));
+
+            return lines;
+        }
+
+        public async Task<List<string>> LoadAllAsync(CancellationToken cancellationToken = default)
         {
             var lines = new List<string>();
 
@@ -96,13 +148,19 @@ namespace sblngavnav6.GVR
             return lines;
         }
 
-        public async Task<(int Count, long MaxId)> StampAsync(CancellationToken cancellationToken = default)
+        public async Task<(int Count, long MaxId)> StampAsync(ulong? guildId = null, CancellationToken cancellationToken = default)
         {
             if (!await ReadyAsync().ConfigureAwait(false))
                 return (0, 0);
 
             await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
-            await using var cmd = Command(conn, "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM messages");
+            var sql = guildId.HasValue
+                ? "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM messages WHERE guild_id = @g"
+                : "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM messages";
+            await using var cmd = Command(conn, sql);
+            if (guildId is { } gid)
+                cmd.Parameters.AddWithValue("@g", gid);
+
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
             if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -111,19 +169,25 @@ namespace sblngavnav6.GVR
             return (Convert.ToInt32(reader.GetValue(0)), Convert.ToInt64(reader.GetValue(1)));
         }
 
-        public async Task<int> ImageCountAsync(CancellationToken cancellationToken = default)
+        public async Task<int> ImageCountAsync(ulong? guildId = null, CancellationToken cancellationToken = default)
         {
             if (!await ReadyAsync().ConfigureAwait(false))
                 return 0;
 
             await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
-            await using var cmd = Command(conn, "SELECT COUNT(*) FROM images");
+            var sql = guildId.HasValue
+                ? "SELECT COUNT(*) FROM images WHERE guild_id = @g"
+                : "SELECT COUNT(*) FROM images";
+            await using var cmd = Command(conn, sql);
+            if (guildId is { } gid)
+                cmd.Parameters.AddWithValue("@g", gid);
+
             return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
         }
 
         public async Task<int> AddAsync(ulong guildId, IReadOnlyCollection<string> contents, CancellationToken cancellationToken = default)
         {
-            if (contents.Count == 0 || !await ReadyAsync().ConfigureAwait(false))
+            if (guildId == 0 || contents.Count == 0 || !await ReadyAsync().ConfigureAwait(false))
                 return 0;
 
             await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
@@ -149,7 +213,7 @@ namespace sblngavnav6.GVR
             }
 
             if (added > 0)
-                Interlocked.Increment(ref _revision);
+                BumpRevision(guildId);
 
             return added;
         }
@@ -195,17 +259,31 @@ namespace sblngavnav6.GVR
             return added;
         }
 
-        public async Task<GVRImage> RandomImageAsync(CancellationToken cancellationToken = default)
+        public async Task<GVRImage> RandomImageAsync(ulong guildId, CancellationToken cancellationToken = default)
         {
-            if (!await ReadyAsync().ConfigureAwait(false))
+            if (guildId == 0 || !await ReadyAsync().ConfigureAwait(false))
                 return null;
 
             try
             {
                 await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
-                await using var cmd = Command(conn, "SELECT id, guild_id, channel_id, message_id, item_id, is_embed FROM images ORDER BY RAND() LIMIT 1");
-                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
+                int count;
+                await using (var countCmd = Command(conn, "SELECT COUNT(*) FROM images WHERE guild_id = @g"))
+                {
+                    countCmd.Parameters.AddWithValue("@g", guildId);
+                    count = Convert.ToInt32(await countCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
+                }
+
+                if (count <= 0)
+                    return null;
+
+                var offset = Random.Shared.Next(count);
+                await using var cmd = Command(conn, "SELECT id, guild_id, channel_id, message_id, item_id, is_embed FROM images WHERE guild_id = @g LIMIT 1 OFFSET @offset");
+                cmd.Parameters.AddWithValue("@g", guildId);
+                cmd.Parameters.AddWithValue("@offset", offset);
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                     return null;
 
@@ -213,7 +291,7 @@ namespace sblngavnav6.GVR
             }
             catch (MySqlException ex)
             {
-                await LoggingService.LogWarningAsync(LogSource, $"Картинка не загружена: {ex.Message}");
+                await LoggingService.LogWarningAsync(LogSource, $"Картинка не загружена (g={guildId}): {ex.Message}");
                 return null;
             }
         }
@@ -230,9 +308,9 @@ namespace sblngavnav6.GVR
             await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        public async Task<int> PruneAsync(CancellationToken cancellationToken = default)
+        public async Task<int> PruneAsync(ulong guildId, CancellationToken cancellationToken = default)
         {
-            if (!await ReadyAsync().ConfigureAwait(false))
+            if (guildId == 0 || !await ReadyAsync().ConfigureAwait(false))
                 return 0;
 
             await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
@@ -240,12 +318,16 @@ namespace sblngavnav6.GVR
 
             await using (var cmd = Command(conn, """
                 DELETE FROM messages
-                WHERE TRIM(content) = ''
-                   OR content LIKE '%https://%'
-                   OR content LIKE CONCAT(@p1, '%')
-                   OR content LIKE CONCAT(@p2, '%')
+                WHERE guild_id = @g
+                  AND (
+                       TRIM(content) = ''
+                    OR content LIKE '%https://%'
+                    OR content LIKE CONCAT(@p1, '%')
+                    OR content LIKE CONCAT(@p2, '%')
+                  )
                 """))
             {
+                cmd.Parameters.AddWithValue("@g", guildId);
                 cmd.Parameters.AddWithValue("@p1", Global.Vars.Cfg.pref1);
                 cmd.Parameters.AddWithValue("@p2", Global.Vars.Cfg.pref2);
                 removed = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -255,9 +337,10 @@ namespace sblngavnav6.GVR
             var fix = new List<(ulong Id, string Content)>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            await using (var cmd = Command(conn, "SELECT id, content FROM messages ORDER BY id"))
-            await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            await using (var cmd = Command(conn, "SELECT id, content FROM messages WHERE guild_id = @g ORDER BY id"))
             {
+                cmd.Parameters.AddWithValue("@g", guildId);
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     var id = reader.GetUInt64(0);
@@ -286,18 +369,21 @@ namespace sblngavnav6.GVR
             }
 
             if (removed > 0 || fix.Count > 0)
-                Interlocked.Increment(ref _revision);
+                BumpRevision(guildId);
 
             return removed;
         }
 
         private async Task<bool> ReadyAsync()
         {
+            if (!Global.Vars.Cfg.gvrEnabled)
+                return false;
+
             if (!string.IsNullOrWhiteSpace(Global.Vars.Cfg.connectionString) && !string.IsNullOrWhiteSpace(Global.Vars.Cfg.gvrBase))
                 return true;
 
             if (Interlocked.Exchange(ref _warned, 1) == 0)
-                await LoggingService.LogWarningAsync(LogSource, "не заданы System:DbConnectionString или System:GvrBase, говорилка не работает");
+                await LoggingService.LogWarningAsync(LogSource, "не заданы System:DbConnectionString или GVR:Database, говорилка не работает");
 
             return false;
         }

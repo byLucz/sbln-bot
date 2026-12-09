@@ -23,6 +23,15 @@ namespace sblngavnav6.Core
                 : Discord.Commands.PreconditionResult.FromSuccess();
     }
 
+    public class RequireSuperuserInteractionAttribute : Discord.Interactions.PreconditionAttribute
+    {
+        public override async Task<Discord.Interactions.PreconditionResult> CheckRequirementsAsync(
+            IInteractionContext context, ICommandInfo commandInfo, IServiceProvider services)
+            => await SuperuserGate.ErrorAsync(context.Client, context.Guild, context.User) is { } error
+                ? Discord.Interactions.PreconditionResult.FromError(error)
+                : Discord.Interactions.PreconditionResult.FromSuccess();
+    }
+
     public class RequireDevGuildAttribute : Discord.Commands.PreconditionAttribute
     {
         public override Task<Discord.Commands.PreconditionResult> CheckPermissionsAsync(
@@ -59,9 +68,13 @@ namespace sblngavnav6.Core
                 : Discord.Interactions.PreconditionResult.FromSuccess();
     }
 
-    public class RequireOwnerInteractionAttribute : Discord.Interactions.RequireOwnerAttribute
+    public class RequireOwnerInteractionAttribute : Discord.Interactions.PreconditionAttribute
     {
-        public override string ErrorMessage => "недостаточно прав";
+        public override async Task<Discord.Interactions.PreconditionResult> CheckRequirementsAsync(
+            IInteractionContext context, ICommandInfo commandInfo, IServiceProvider services)
+            => await SuperuserGate.IsBotOwnerAsync(context.Client, context.User)
+                ? Discord.Interactions.PreconditionResult.FromSuccess()
+                : Discord.Interactions.PreconditionResult.FromError("недостаточно прав");
     }
 
     public static class DevAccessGate
@@ -91,14 +104,24 @@ namespace sblngavnav6.Core
 
     public static class SuperuserGate
     {
+        private static ulong _cachedOwnerId;
+
         public static async Task<bool> IsBotOwnerAsync(IDiscordClient client, IUser user)
         {
             if (user is null)
                 return false;
 
+            var cached = Volatile.Read(ref _cachedOwnerId);
+            if (cached != 0)
+                return cached == user.Id;
+
             try
             {
-                return (await client.GetApplicationInfoAsync()).Owner?.Id == user.Id;
+                var ownerId = (await client.GetApplicationInfoAsync()).Owner?.Id ?? 0;
+                if (ownerId != 0)
+                    Interlocked.CompareExchange(ref _cachedOwnerId, ownerId, 0);
+
+                return ownerId != 0 && ownerId == user.Id;
             }
             catch (Exception)
             {

@@ -49,17 +49,18 @@ namespace sblngavnav6.Data
 
                 public static readonly string token = Str("System:BotToken");
                 public static readonly string connectionString = Str("System:DbConnectionString");
-                public static readonly string gvrBase = Str("System:GvrBase", "sbln_govor");
                 public static readonly string pref1 = Str("System:Prefix1", "x ");
                 public static readonly string pref2 = Str("System:Prefix2", "х ");
-                public static readonly string gvrPrefixes = Str("System:GvrPrefixes");
                 public static readonly ulong slashScopeGuild = UL("System:SlashScopeGuild", 0);
                 public static readonly ulong devGuild = UL("System:DevGuild", 0);
-                public static readonly bool streamsEnabled = Bool("System:StreamsEnabled", true);
+                public static readonly bool gvrEnabled = Bool("System:GvrEnabled", true);
+                public static readonly bool twitchEnabled = Bool("System:TwitchEnabled", Bool("System:StreamsEnabled", true));
                 public static readonly bool ppmEnabled = Bool("System:PpmEnabled", true);
                 public static readonly bool remnaEnabled = Bool("System:RemnaEnabled", false);
-                public static readonly ulong messageSourceChannelId = UL("System:MessageSourceChannelId", 0);
                 public static readonly string logLevel = Str("System:LogLevel", "Info");
+
+                public static readonly string gvrBase = Str("GVR:Database", Str("System:GvrBase", "sbln_govor"));
+                public static readonly string gvrPrefixes = Str("GVR:Prefixes", Str("System:GvrPrefixes"));
 
                 public static readonly string weatherApiKey = Str("Api:WeatherApiKey");
                 public static readonly string streamCid = Str("Api:StreamCid");
@@ -77,16 +78,27 @@ namespace sblngavnav6.Data
                 public static readonly string remnaAlertTelegramChat = Str("Remna:AlertTelegramChat");
                 public static readonly int remnaAlertTelegramTopic = Int("Remna:AlertTelegramTopic", 0);
                 public static readonly int remnaWatchSeconds = Int("Remna:WatchSeconds", 60);
-                public static readonly int remnaAgentPort = Int("Remna:AgentPort", 8687);
-                public static readonly string remnaAgentToken = Str("Remna:AgentToken");
+
+                public static readonly string ragentToken = Str("Ragent:Token", Str("Remna:AgentToken"));
+                public static readonly int ragentPort = Int("Ragent:Port", Int("Remna:AgentPort", 8687));
+                public static readonly string ragentYtHost = Str("Ragent:YtHost", Str("Lava:YtAgent"));
+                public static readonly int ragentYtPort = Int("Ragent:YtPort", Int("Lava:YtAgentPort", 8688));
+
+                public static readonly int remnaAgentPort = ragentPort;
+                public static readonly string remnaAgentToken = ragentToken;
 
                 public static readonly string lavaHost = Str("Lava:LavaHost", "127.0.0.1");
                 public static readonly string lavaPass = Str("Lava:LavaPass", "youshallnotpass");
                 public static readonly int lavaPort = Int("Lava:LavaPort", 2333);
-                public static readonly string lavaYtAgent = Str("Lava:YtAgent");
-                public static readonly int lavaYtAgentPort = Int("Lava:YtAgentPort", 8688);
+                public static readonly string lavaYtAgent = ragentYtHost;
+                public static readonly int lavaYtAgentPort = ragentYtPort;
                 public static readonly string lavaAudioPath =
                     Environment.GetEnvironmentVariable("SBLN_AUDIO_DIR_LAVA") ?? Str("Lava:AudioPath");
+
+                public static readonly string audioBase = Str("Lava:Database", Str("Spotify:Database", "sbln_audio"));
+                public static readonly string spotifyClientId = Str("Spotify:ClientId");
+                public static readonly string spotifyClientSecret = Str("Spotify:ClientSecret");
+                public static readonly string spotifyRefreshToken = Str("Spotify:RefreshToken");
 
                 public static readonly string ppmImapHost = Str("Mail:MailImapHost", "127.0.0.1");
                 public static readonly int ppmImapPort = Int("Mail:MailImapPort", 993);

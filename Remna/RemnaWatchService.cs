@@ -8,9 +8,12 @@ namespace sblngavnav6.Remna;
 public sealed class RemnaWatchService
 {
     public const string Name = "R-WATCHER";
-    public const string AgentName = "R-WATCHER agent";
+    public const string AgentName = "R-AGENT";
     public const int FailThreshold = 2;
     public const string DefaultMaintenance = "плановые работы";
+    public const double DiskWarningFreePercent = 10.0;
+    public const double DiskRecoverFreePercent = 15.0;
+    public static readonly TimeSpan DiskCheckInterval = TimeSpan.FromHours(24);
 
     private sealed class Down
     {
@@ -25,6 +28,7 @@ public sealed class RemnaWatchService
     private readonly Dictionary<string, Down> _nodes = new();
     private readonly Dictionary<string, Down> _apis = new();
     private readonly Dictionary<string, Down> _ports = new();
+    private DateTimeOffset _lastDiskCheckUtc = DateTimeOffset.MinValue;
     private CancellationTokenSource _cts;
     private Task _loop = Task.CompletedTask;
 
@@ -87,7 +91,7 @@ public sealed class RemnaWatchService
 
         var entry = await _store.EndMaintenanceAsync(server, node.Uuid);
         await AlertAsync($"✅ {node.DisplayName}: тех. работы завершены", server,
-            detail: entry is null ? null : $"{entry.Message}\nдлились {CommonUtils.Time.FormatAge(DateTimeOffset.UtcNow - entry.Since)}");
+            detail: entry is null ? null : $"{entry.Message}\nдлились {Utils.Time.FormatAge(DateTimeOffset.UtcNow - entry.Since)}");
         return null;
     }
 
@@ -113,6 +117,14 @@ public sealed class RemnaWatchService
                 try { await CheckPortsAsync(servers, cancellationToken); }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception ex) { await LoggingService.LogErrorAsync("REMNA", $"{Name}: ошибка проверки клиентских портов", ex); }
+
+                if (RemnaService.AgentConfigured && DateTimeOffset.UtcNow - _lastDiskCheckUtc >= DiskCheckInterval)
+                {
+                    _lastDiskCheckUtc = DateTimeOffset.UtcNow;
+                    try { await CheckDisksAsync(servers, cancellationToken); }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                    catch (Exception ex) { await LoggingService.LogErrorAsync("REMNA", $"{Name}: ошибка проверки дисков нод", ex); }
+                }
             }
             while (await timer.WaitForNextTickAsync(cancellationToken));
         }
@@ -144,7 +156,7 @@ public sealed class RemnaWatchService
         var apiIncident = await _store.CloseIncidentAsync(server, null, now);
         if (recovered is { Alerted: true } || apiIncident is not null)
             await AlertAsync($"✅ API Remnawave {server.Name} снова отвечает", server,
-                detail: $"простой {CommonUtils.Time.FormatAge(now - (apiIncident?.Start ?? recovered.Since))}");
+                detail: $"простой {Utils.Time.FormatAge(now - (apiIncident?.Start ?? recovered.Since))}");
 
         var seen = new HashSet<string>();
 
@@ -156,8 +168,18 @@ public sealed class RemnaWatchService
 
             if (node.IsDisabled || node.IsConnected)
             {
+                if (node.IsConnected && !string.IsNullOrWhiteSpace(node.Versions?.Xray))
+                {
+                    var xray = node.Versions.Xray.Trim();
+                    var previousXray = await _store.TrackXrayVersionAsync(key, xray);
+                    if (previousXray is not null)
+                        await AlertAsync($"⚙️ {node.DisplayName}: версия Xray изменена", server,
+                            address: node.Address,
+                            detail: $"xray {previousXray} -> {xray}");
+                }
+
                 var incident = await _store.CloseIncidentAsync(server, node.Uuid, now);
-                var downtime = $"простой {CommonUtils.Time.FormatAge(now - (incident?.Start ?? state?.Since ?? now))}";
+                var downtime = $"простой {Utils.Time.FormatAge(now - (incident?.Start ?? state?.Since ?? now))}";
                 if (state is { Alerted: true } || incident is not null)
                 {
                     if (!node.IsDisabled)
@@ -176,7 +198,7 @@ public sealed class RemnaWatchService
             if (++state.Fails == FailThreshold)
             {
                 state.Alerted = true;
-                var message = CommonUtils.Text.FirstMeaningfulLine(node.LastStatusMessage, "без сообщения", 300);
+                var message = Utils.Text.FirstMeaningfulLine(node.LastStatusMessage, "без сообщения", 300);
                 if (await _store.HasOpenIncidentAsync(server, node.Uuid))
                     continue;
 
@@ -196,24 +218,24 @@ public sealed class RemnaWatchService
     private async Task CheckPortsAsync(List<RemnaServerNodes> servers, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
-        var results = await RemnaProbe.CheckAsync(_remna, servers, cancellationToken);
-        var active = results.Select(r => PortIncident(r.Target)).ToHashSet();
+        var batch = await RemnaProbe.CheckBatchAsync(_remna, servers, cancellationToken);
+        var results = batch.Results;
+        var active = results.Select(r => (r.Target.Server.Url, PortIncident(r.Target))).ToHashSet();
         var keys = results.Select(r => r.Target.Key).ToHashSet();
 
-        foreach (var server in servers.Where(s => s.Result.Ok).Select(s => s.Server))
+        foreach (var server in servers.Where(s => s.Result.Ok && batch.CheckedServers.Contains(s.Server.Url)).Select(s => s.Server))
         {
-            var orphans = await _store.CloseIncidentsAsync(server, i => i.Uuid?.StartsWith("port:", StringComparison.Ordinal) == true && !active.Contains(i.Uuid), now);
+            var orphans = await _store.CloseIncidentsAsync(server, i => i.Uuid?.StartsWith("port:", StringComparison.Ordinal) == true && !active.Contains((server.Url, i.Uuid)), now);
             foreach (var orphan in orphans)
             {
-                var endpoint = orphan.Uuid[5..orphan.Uuid.LastIndexOf(':')];
-                var current = results.FirstOrDefault(r => r.Target.Server.Url == server.Url && r.Target.Endpoint == endpoint);
+                var current = results.FirstOrDefault(r => r.Target.Server.Url == server.Url && orphan.Uuid.StartsWith($"port:{r.Target.Endpoint}:", StringComparison.Ordinal));
 
                 if (current is { Ok: true } or { Expiring: true })
                     await AlertAsync($"🔐 {current.Target.Label} снова доступен клиентам", server,
-                        detail: $"{endpoint}\nнастройки хоста изменены, простой {CommonUtils.Time.FormatAge(now - orphan.Start)}");
+                        detail: $"{current.Target.Endpoint}\nнастройки хоста изменены, простой {Utils.Time.FormatAge(now - orphan.Start)}");
             }
         }
-        foreach (var gone in _ports.Keys.Where(key => !keys.Contains(key)).ToList())
+        foreach (var gone in _ports.Keys.Where(key => !keys.Contains(key) && batch.CheckedServers.Any(url => key.StartsWith(url + "|", StringComparison.Ordinal))).ToList())
             _ports.Remove(gone);
 
         foreach (var result in results)
@@ -229,7 +251,7 @@ public sealed class RemnaWatchService
                 var incident = await _store.CloseIncidentAsync(target.Server, incidentId, now);
                 if (state is { Alerted: true } || incident is not null)
                     await AlertAsync($"🔐 {target.Label} снова доступен клиентам", target.Server,
-                        detail: $"{where}\nпростой {CommonUtils.Time.FormatAge(now - (incident?.Start ?? state.Since))}");
+                        detail: $"{where}\nпростой {Utils.Time.FormatAge(now - (incident?.Start ?? state.Since))}");
 
                 if (result is { Expiring: true, NotAfter: { } notAfter, CertDays: { } days }
                     && await _store.MarkCertWarningAsync(key, new DateTimeOffset(notAfter, TimeSpan.Zero), days))
@@ -250,6 +272,45 @@ public sealed class RemnaWatchService
             await _store.OpenIncidentAsync(new RemnaIncident { Server = target.Server.Url, Uuid = incidentId, Node = $"порт {target.Label}", Message = result.Error, Start = down.Since });
             await AlertAsync($"🔐 {target.Label} недоступен клиентам", target.Server,
                 detail: $"{where}\n⚠️ {result.Error}", sinceLabel: "с", since: down.Since);
+        }
+    }
+
+    private async Task CheckDisksAsync(List<RemnaServerNodes> servers, CancellationToken cancellationToken)
+    {
+        var nodes = servers.Refs().Where(n => n.Node.IsConnected && !n.Node.IsDisabled).ToList();
+        if (nodes.Count == 0)
+            return;
+
+        using var gate = new SemaphoreSlim(4);
+        var checks = await Task.WhenAll(nodes.Select(async item =>
+        {
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try { return (Item: item, Health: await _remna.AgentHealthAsync(item.Node, cancellationToken).ConfigureAwait(false)); }
+            finally { gate.Release(); }
+        })).ConfigureAwait(false);
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var (item, health) in checks)
+        {
+            if (!health.Ok || health.Data?.Disk is not { Total: > 0 } disk)
+                continue;
+
+            var freePct = disk.Free / disk.Total * 100.0;
+            var key = $"{item.Server.Url}|{item.Node.Uuid}";
+
+            if (freePct < DiskWarningFreePercent)
+            {
+                if (await _store.MarkDiskAlertAsync(key, now, DiskCheckInterval))
+                    await AlertAsync($"💾 {item.Node.DisplayName}: мало места на диске", item.Server,
+                        address: item.Node.Address,
+                        detail: $"свободно {Utils.Text.Bytes(disk.Free)} из {Utils.Text.Bytes(disk.Total)} ({freePct:0.#}%)");
+            }
+            else if (freePct >= DiskRecoverFreePercent)
+            {
+                if (await _store.ClearDiskAlertAsync(key))
+                    await AlertAsync($"✅ {item.Node.DisplayName}: место на диске в норме", item.Server,
+                        detail: $"свободно {Utils.Text.Bytes(disk.Free)} из {Utils.Text.Bytes(disk.Total)} ({freePct:0.#}%)");
+            }
         }
     }
 
@@ -274,7 +335,7 @@ public sealed class RemnaWatchService
             _remna.Multi ? $"🌐 {TelegramNotifier.Html(server.Name)}" : null,
             address is null ? null : $"<code>{TelegramNotifier.Html(address)}</code>",
             detail is null ? null : TelegramNotifier.Html(detail),
-            since is null ? null : $"{sinceLabel} {CommonUtils.Time.Clock(since.Value)}",
+            since is null ? null : $"{sinceLabel} {Utils.Time.Clock(since.Value)}",
             $"<i>{Name}</i>"
         }.Where(line => line is not null));
 

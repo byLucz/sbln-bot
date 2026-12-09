@@ -29,7 +29,24 @@ namespace sblngavnav6.Services
             _client.UserJoined -= OnUserJoined;
         }
 
-        private async Task OnUserJoined(SocketGuildUser user)
+        private Task OnUserJoined(SocketGuildUser user)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await HandleUserJoinedAsync(user);
+                }
+                catch (Exception ex)
+                {
+                    await LoggingService.LogWarningAsync("WELCM", $"Welcome не удался g={user.Guild.Id}: {ex.Message}");
+                }
+            });
+
+            return Task.CompletedTask;
+        }
+
+        private async Task HandleUserJoinedAsync(SocketGuildUser user)
         {
             var gs = await DataBase.GetGuildSettings(user.Guild.Id);
 

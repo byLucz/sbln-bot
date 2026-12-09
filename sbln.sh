@@ -6,19 +6,26 @@ SVC=sbln-service
 BOT=sbln-bot
 [[ "$BASE" =~ ^/[a-zA-Z0-9_./-]+$ && "$BASE" != / && "$BASE" != *..* ]] || exit 1
 if ! docker info >/dev/null 2>&1 && [[ ${EUID:-$(id -u)} -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
-  exec sudo -E bash "$0" "$@"
+  exec sudo --preserve-env=SBLN_BASE,SBLN_NET bash "$0" "$@"
 fi
 cmd=${1:-menu}
 if [[ $# -gt 0 ]]; then shift; fi
 
-SYNC_DEF='def sync($e; $u): if ($e | type) == "object" and ($u | type) == "object" and ($e | length) > 0 then reduce ($e | keys_unsorted[]) as $k ({}; .[$k] = (if ($u | has($k)) then sync($e[$k]; $u[$k]) else $e[$k] end)) else $u end;'
+SYNC_DEF='def sync($e; $u): if ($e | type) == "object" and ($u | type) == "object" and ($e | length) > 0 then reduce ($e | keys_unsorted[]) as $k ({}; .[$k] = (if ($u | has($k)) then sync($e[$k]; $u[$k]) else $e[$k] end)) else $u end;
+def migrate_config:
+  .System = (({TwitchEnabled: .System.StreamsEnabled} | with_entries(select(.value != null))) + (.System // {}))
+  | .GVR = (({
+    Database: .System.GvrBase,
+    Prefixes: .System.GvrPrefixes,
+    SourceChannelId: .System.MessageSourceChannelId
+  } | with_entries(select(.value != null))) + (.GVR // {}));'
 
 config_sync() {
   local example=$1 config=$2 tmp removed
   command -v jq >/dev/null 2>&1 || { echo '>> jq не найден, синхронизация конфига пропущена (apt install jq)' >&2; return 0; }
   [[ -f "$example" && -f "$config" ]] || return 0
   tmp=$(mktemp)
-  if ! jq -s "$SYNC_DEF sync(.[0]; .[1])" "$example" "$config" > "$tmp" 2>/dev/null || [[ ! -s "$tmp" ]]; then
+  if ! jq -s "$SYNC_DEF sync(.[0]; (.[1] | migrate_config))" "$example" "$config" > "$tmp" 2>/dev/null || [[ ! -s "$tmp" ]]; then
     rm -f "$tmp"
     echo ">> не смог разобрать $config или $example, синхронизация пропущена" >&2
     return 0
@@ -27,8 +34,9 @@ config_sync() {
     rm -f "$tmp"
     return 0
   fi
-  removed=$(jq -rs "$SYNC_DEF"' sync(.[0]; .[1]) as $r | .[1] as $u | [($u | [paths]) - ($r | [paths]) | .[]] as $gone | [$gone[] | select(. as $p | any($gone[]; . == $p[:-1]) | not) | map(tostring) | join(".")] | join(", ")' "$example" "$config" 2>/dev/null) || removed=''
+  removed=$(jq -rs "$SYNC_DEF"' sync(.[0]; (.[1] | migrate_config)) as $r | .[1] as $u | [($u | [paths]) - ($r | [paths]) | .[]] as $gone | [$gone[] | select(. as $p | any($gone[]; . == $p[:-1]) | not) | map(tostring) | join(".")] | join(", ")' "$example" "$config" 2>/dev/null) || removed=''
   cp -p "$config" "$config.bak"
+  chmod 0600 "$config.bak" 2>/dev/null || true
   cat "$tmp" > "$config"
   rm -f "$tmp"
   echo ">> конфиг $config синхронизирован с примером, прошлая версия: $config.bak"
@@ -61,7 +69,7 @@ network_mode() {
 
 docker_root() {
   local dir
-  dir=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null | head -1) || dir=''
+  dir=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null | awk 'NR==1 {print}') || dir=''
   [[ -n "$dir" && -d "$dir" ]] || dir=/var/lib/docker
   printf '%s\n' "$dir"
 }
@@ -74,7 +82,7 @@ free_kb() {
 }
 
 prune() {
-  local keep=${1:-72h} before after freed
+  local keep=${1:-720h} before after freed
   before=$(free_kb)
   docker image prune -f >/dev/null 2>&1 || true
   if [[ "$keep" = all ]]; then
@@ -148,7 +156,7 @@ container_span() {
 
 lava_name() {
   docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null \
-    | awk 'tolower($0) ~ /lavalink|lava/ {print $1; exit}'
+    | awk 'tolower($0) ~ /lavalink|lava/ && !seen {print $1; seen=1}'
 }
 
 lava_port() {
@@ -164,13 +172,13 @@ lava_pid() {
   local port
   command -v ss >/dev/null 2>&1 || return 1
   port=$(lava_port "$1")
-  ss -Hltnp "sport = :$port" 2>/dev/null | head -1 | sed -nE 's/.*pid=([0-9]+).*/\1/p'
+  ss -Hltnp "sport = :$port" 2>/dev/null | awk 'NR==1 {print}' | sed -nE 's/.*pid=([0-9]+).*/\1/p'
 }
 
 lava_unit() {
   local pid=$1 unit
   [[ -n "$pid" && -r "/proc/$pid/cgroup" ]] || return 1
-  unit=$(sed -nE 's#.*/([^/]+\.service)$#\1#p' "/proc/$pid/cgroup" | head -1)
+  unit=$(sed -nE 's#.*/([^/]+\.service)$#\1#p' "/proc/$pid/cgroup" | awk 'NR==1 {print}')
   [[ -n "$unit" ]] || return 1
   printf '%s\n' "$unit"
 }
@@ -180,14 +188,14 @@ lava_logfile() {
   [[ -n "$pid" && -r "/proc/$pid/cwd" ]] || return 1
   cwd=$(readlink -f "/proc/$pid/cwd" 2>/dev/null) || return 1
   [[ -d "$cwd/logs" ]] || return 1
-  ls -1t "$cwd"/logs/*.log 2>/dev/null | head -1
+  ls -1t "$cwd"/logs/*.log 2>/dev/null | awk 'NR==1 {print}'
 }
 
 lava_listener() {
   local port line
   command -v ss >/dev/null 2>&1 || return 1
   port=$(lava_port "$1")
-  line=$(ss -Hltnp "sport = :$port" 2>/dev/null | head -1)
+  line=$(ss -Hltnp "sport = :$port" 2>/dev/null | awk 'NR==1 {print}')
   [[ -n "$line" ]] || return 1
   printf '%s\n' "$line" | sed -nE 's/.*users:\(\("([^"]+)",pid=([0-9]+).*/\1 (pid \2)/p'
 }
@@ -274,6 +282,7 @@ panel() {
 
 build() {
   local source=${1:-$APP} channel=${2:-stable} version sha network config="$BASE/config.json" name="$BOT" channel_arg='' restart=unless-stopped
+  local pver mju last maj min pat
   [[ "$channel" = stable || "$channel" = proto ]] || exit 1
   source=$(cd -- "$source" && pwd)
   if [[ "$channel" = proto ]]; then config="$BASE/config-proto.json"; name=sbln-bot-proto; channel_arg=proto; restart=no; fi
@@ -284,7 +293,15 @@ build() {
     version=$(git -C "$source" tag --points-at HEAD -l 'v*' | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -1)
     [[ -n "$version" ]] || { echo 'На HEAD master ещё нет релизного тега. Дождись CI и повтори.' >&2; exit 1; }
   else
-    version=$(sed -nE 's/.*<SblnVersion>([0-9]+\.[0-9]+\.[0-9]+)<\/SblnVersion>.*/\1/p' "$source/Directory.Build.props")
+    pver=$(sed -nE 's/.*<SblnVersion>([0-9]+\.[0-9]+\.[0-9]+)<\/SblnVersion>.*/\1/p' "$source/Directory.Build.props")
+    mju=$(sed -nE 's/.*<MJU>(true|false)<\/MJU>.*/\1/p' "$source/Directory.Build.props")
+    last=$(git -C "$source" tag -l 'v*' | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -1)
+    if [[ -z "$last" ]] || { [[ "$pver" != "$last" ]] && [[ "$(printf '%s\n%s\n' "$pver" "$last" | sort -V | tail -1)" = "$pver" ]]; }; then
+      version="$pver"
+    else
+      IFS=. read -r maj min pat <<< "$last"
+      if [[ "$mju" = true ]]; then version="$maj.$((min + 1)).0"; else version="$maj.$min.$((pat + 1))"; fi
+    fi
   fi
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
   mkdir -p "$BASE/data/$channel" "$BASE/logs/$channel" "$BASE/audio/$channel"
@@ -304,8 +321,10 @@ SBLN_LOG_DIR=$BASE/logs/$channel
 SBLN_AUDIO_ROOT=$BASE/audio
 EOF
   check_space
+  if docker image inspect "sbln-bot:$channel" >/dev/null 2>&1; then
+    docker tag "sbln-bot:$channel" "sbln-bot:$channel-prev"
+  fi
   (cd "$source" && docker compose --project-name "sbln-$channel" build)
-  prune
 }
 
 menu() {
@@ -338,20 +357,34 @@ case "$cmd" in
   stop) systemctl stop "$SVC" ;;
   wait) wait_ready "${1:-$BOT}" ;;
   build) build "${1:-$APP}" "${2:-stable}" ;;
-  prune) prune "${1:-72h}" ;;
+  prune) prune "${1:-720h}" ;;
   network) network_mode "${1:-$BASE/config.json}" ;;
   config-sync) config_sync "${1:?пример}" "${2:?конфиг}" ;;
   update)
+    prev_sha=$(git -C "$APP" rev-parse HEAD 2>/dev/null || true)
     git -C "$APP" fetch -q origin --tags
     git -C "$APP" checkout -q master
     git -C "$APP" reset -q --hard origin/master
     git -C "$APP" submodule update --init --recursive
+    if ! git -C "$APP" tag --points-at HEAD -l 'v*' | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+      [[ -z "$prev_sha" ]] || git -C "$APP" reset -q --hard "$prev_sha"
+      echo 'На HEAD master ещё нет релизного тега. Дождись CI и повтори.' >&2
+      exit 1
+    fi
     bash "$APP/sbln.sh" config-sync "$APP/config/config.example.json" "$BASE/config.json"
     bash "$APP/sbln.sh" build "$APP"
     install -m 0755 "$APP/sbln.sh" /usr/local/bin/sbln
-    [[ -e /usr/local/bin/sblnproto && -f "$APP/sblnproto.sh" ]] && install -m 0755 "$APP/sblnproto.sh" /usr/local/bin/sblnproto
     systemctl restart "$SVC"
-    wait_ready
+    if ! wait_ready; then
+      if docker image inspect sbln-bot:stable-prev >/dev/null 2>&1; then
+        echo '>> новый контейнер не поднялся, откатываю на предыдущий образ sbln-bot:stable-prev' >&2
+        docker tag sbln-bot:stable-prev sbln-bot:stable
+        systemctl restart "$SVC"
+        wait_ready || true
+      fi
+      exit 1
+    fi
+    prune
     echo 'Обновлено из master, служба перезапущена.'
     ;;
   panel) panel "${1:-stable}" ;;

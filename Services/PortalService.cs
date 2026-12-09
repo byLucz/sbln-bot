@@ -12,7 +12,7 @@ namespace sblngavnav6.Services
     public sealed class PortalService
     {
         private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
-        private static readonly string Dir = Path.Combine(CommonUtils.DataDir, "portal");
+        private static readonly string Dir = Path.Combine(Utils.DataDir, "portal");
         private static readonly string StatusPath = Path.Combine(Dir, "status.json");
         private static readonly string CommandsPath = Path.Combine(Dir, "commands.json");
         private static readonly string CorePath = Path.Combine(Dir, "core.json");
@@ -34,7 +34,8 @@ namespace sblngavnav6.Services
         {
             if (_cts != null) return;
             _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            _gvr.Collected += WriteCoreAsync;
+            if (Global.Vars.Cfg.gvrEnabled)
+                _gvr.Collected += WriteCoreAsync;
             _loop = LoopAsync(_cts.Token);
         }
 
@@ -46,7 +47,7 @@ namespace sblngavnav6.Services
             await _loop;
 
             try { Write(StatusPath, Status(false), AppJsonContext.Default.PortalStatusDto); }
-            catch (Exception ex) when (CommonUtils.IsIoFailure(ex)) { await LoggingService.LogWarningAsync("PORTL", $"Не удалось записать оффлайн-статус: {ex.Message}"); }
+            catch (Exception ex) when (Utils.IsIoFailure(ex)) { await LoggingService.LogWarningAsync("PORTL", $"Не удалось записать оффлайн-статус: {ex.Message}"); }
         }
 
         private async Task LoopAsync(CancellationToken cancellationToken)
@@ -57,7 +58,7 @@ namespace sblngavnav6.Services
             try
             {
                 Write(CommandsPath, Commands(), AppJsonContext.Default.ListPortalCommandSectionDto);
-                if (!File.Exists(CorePath))
+                if (Global.Vars.Cfg.gvrEnabled && !File.Exists(CorePath))
                     await WriteCoreAsync();
 
                 do
@@ -68,7 +69,7 @@ namespace sblngavnav6.Services
                 while (await timer.WaitForNextTickAsync(cancellationToken));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-            catch (Exception ex) when (CommonUtils.IsIoFailure(ex)) { await LoggingService.LogWarningAsync("PORTL", $"Портал не запустился: {ex.Message}"); }
+            catch (Exception ex) when (Utils.IsIoFailure(ex)) { await LoggingService.LogWarningAsync("PORTL", $"Портал не запустился: {ex.Message}"); }
         }
 
         private async Task WriteCoreAsync()
@@ -87,7 +88,7 @@ namespace sblngavnav6.Services
         }
 
         private static void Write<T>(string path, T value, JsonTypeInfo<T> type) =>
-            CommonUtils.WriteAtomic(path, JsonSerializer.Serialize(value, type));
+            Utils.WriteAtomic(path, JsonSerializer.Serialize(value, type));
 
         private PortalStatusDto Status(bool online)
         {
@@ -97,7 +98,7 @@ namespace sblngavnav6.Services
             {
                 version = Versioning.Version,
                 online = online,
-                startedAt = CommonUtils.Time.Started,
+                startedAt = Utils.Time.Started,
                 updatedAt = DateTimeOffset.UtcNow,
                 latency = _client.Latency,
                 name = me?.Username ?? "",

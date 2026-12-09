@@ -7,7 +7,7 @@ PCONFIG="$BASE/config-proto.json"
 PBOT=sbln-bot-proto
 [[ "$BASE" =~ ^/[a-zA-Z0-9_./-]+$ && "$BASE" != / && "$BASE" != *..* ]] || exit 1
 if ! docker info >/dev/null 2>&1 && [[ ${EUID:-$(id -u)} -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
-  exec sudo -E bash "$0" "$@"
+  exec sudo --preserve-env=SBLN_BASE,SBLN_NET bash "$0" "$@"
 fi
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 HELPER="$ROOT/sbln.sh"
@@ -52,21 +52,25 @@ case "$cmd" in
       exec bash "$PROTO/sblnproto.sh" hotswap "$PROTO"
     fi
     [[ -d "$PROTO/.git" ]] && git -C "$PROTO" submodule update --init --recursive
-    install -m 0755 "$PROTO/sbln.sh" /usr/local/bin/sbln
     install -m 0755 "$PROTO/sblnproto.sh" /usr/local/bin/sblnproto
-    HELPER=/usr/local/bin/sbln
+    HELPER="$PROTO/sbln.sh"
     bash "$HELPER" config-sync "$PROTO/config/config-proto.example.json" "$PCONFIG"
     network=$(bash "$HELPER" network "$PCONFIG")
     echo "Сеть proto: $network (конфиг: $PCONFIG)"
     bash "$HELPER" build "$PROTO" proto
-    docker rm -f "$PBOT" >/dev/null 2>&1 || true
+    if docker inspect "$PBOT" >/dev/null 2>&1; then
+      docker stop -t 30 "$PBOT" >/dev/null 2>&1 || true
+      docker rm "$PBOT" >/dev/null 2>&1 || true
+    fi
     (cd "$PROTO" && docker compose --project-name sbln-proto up -d --no-build --force-recreate)
     bash "$HELPER" wait "$PBOT"
+    bash "$HELPER" prune
     echo 'Proto запущен. Production-контейнер не перезапускался.'
     ;;
   down)
-    docker rm -f "$PBOT" >/dev/null 2>&1 || true
-    docker image rm sbln-bot:proto >/dev/null 2>&1 || true
+    docker stop -t 30 "$PBOT" >/dev/null 2>&1 || true
+    docker rm "$PBOT" >/dev/null 2>&1 || true
+    docker image rm sbln-bot:proto sbln-bot:proto-prev >/dev/null 2>&1 || true
     echo 'Proto остановлен, контейнер и образ удалены.'
     ;;
   start) docker start "$PBOT"; bash "$HELPER" wait "$PBOT" ;;
