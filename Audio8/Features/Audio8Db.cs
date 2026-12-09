@@ -7,6 +7,20 @@ using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
+    [Flags]
+    internal enum Audio8StatsParts
+    {
+        None = 0,
+        Totals = 1,
+        Tracks = 2,
+        Authors = 4,
+        Listeners = 8,
+        GuildOverview = Totals | Tracks | Listeners,
+        UserOverview = Totals | Tracks | Authors,
+        AllGuild = Totals | Tracks | Authors | Listeners,
+        AllUser = Totals | Tracks | Authors
+    }
+
     internal sealed record Audio8RadioCandidate(string Query, string TrackKey);
 
     internal sealed record Audio8RankedTrack(string Title, string Author, int Plays);
@@ -617,7 +631,11 @@ namespace sblngavnav6.Audio8
             catch (OperationCanceledException) { }
         }
 
-        public async Task<Audio8GuildStats> GetGuildStatsAsync(ulong guildId, DateTime? sinceUtc = null, int limit = 5)
+        public async Task<Audio8GuildStats> GetGuildStatsAsync(
+            ulong guildId,
+            DateTime? sinceUtc = null,
+            int limit = 5,
+            Audio8StatsParts parts = Audio8StatsParts.AllGuild)
         {
             limit = Math.Clamp(limit, 1, 10);
             await TryFlushBeforeStatsAsync().ConfigureAwait(false);
@@ -630,52 +648,60 @@ namespace sblngavnav6.Audio8
             int totalPlays = 0, uniqueTracks = 0;
             long totalDurationMs = 0;
 
-            await using (var cmd = new MySqlCommand(
-                $"SELECT COUNT(*), COALESCE(SUM(duration_ms), 0), COUNT(DISTINCT track_key) FROM play_history WHERE guild_id = @g{sinceClause}", conn)
+            if (parts.HasFlag(Audio8StatsParts.Totals))
             {
-                CommandTimeout = CommandTimeoutSeconds
-            })
-            {
-                cmd.Parameters.AddWithValue("@g", guildId);
-                if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
-
-                await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
-                if (await r.ReadAsync().ConfigureAwait(false))
+                await using (var cmd = new MySqlCommand(
+                    $"SELECT COUNT(*), COALESCE(SUM(duration_ms), 0), COUNT(DISTINCT track_key) FROM play_history WHERE guild_id = @g{sinceClause}", conn)
                 {
-                    totalPlays = Convert.ToInt32(r.GetValue(0));
-                    totalDurationMs = Convert.ToInt64(r.GetValue(1));
-                    uniqueTracks = Convert.ToInt32(r.GetValue(2));
+                    CommandTimeout = CommandTimeoutSeconds
+                })
+                {
+                    cmd.Parameters.AddWithValue("@g", guildId);
+                    if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
+
+                    await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
+                    if (await r.ReadAsync().ConfigureAwait(false))
+                    {
+                        totalPlays = Convert.ToInt32(r.GetValue(0));
+                        totalDurationMs = Convert.ToInt64(r.GetValue(1));
+                        uniqueTracks = Convert.ToInt32(r.GetValue(2));
+                    }
                 }
+
+                if (totalPlays == 0)
+                    return new Audio8GuildStats(0, 0, 0, [], [], []);
             }
 
-            if (totalPlays == 0)
-                return new Audio8GuildStats(0, 0, 0, [], [], []);
+            var topTracks = parts.HasFlag(Audio8StatsParts.Tracks)
+                ? await ReadTopTracksAsync(
+                    conn,
+                    $"SELECT MAX(title), MAX(author), COUNT(*) AS c FROM play_history WHERE guild_id = @g{sinceClause} GROUP BY track_key ORDER BY c DESC LIMIT {limit}",
+                    cmd =>
+                    {
+                        cmd.Parameters.AddWithValue("@g", guildId);
+                        if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
+                    }).ConfigureAwait(false)
+                : [];
 
-            var topTracks = await ReadTopTracksAsync(
-                conn,
-                $"SELECT MAX(title), MAX(author), COUNT(*) AS c FROM play_history WHERE guild_id = @g{sinceClause} GROUP BY track_key ORDER BY c DESC LIMIT {limit}",
-                cmd =>
-                {
-                    cmd.Parameters.AddWithValue("@g", guildId);
-                    if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
-                }).ConfigureAwait(false);
+            var topAuthors = parts.HasFlag(Audio8StatsParts.Authors)
+                ? await ReadTopAuthorsAsync(
+                    conn,
+                    $"SELECT author, COUNT(*) AS c FROM play_history WHERE guild_id = @g{sinceClause} AND author <> '' AND author NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY author ORDER BY c DESC LIMIT {limit}",
+                    cmd =>
+                    {
+                        cmd.Parameters.AddWithValue("@g", guildId);
+                        if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
+                    }).ConfigureAwait(false)
+                : [];
 
-            var topAuthors = await ReadTopAuthorsAsync(
-                conn,
-                $"SELECT author, COUNT(*) AS c FROM play_history WHERE guild_id = @g{sinceClause} AND author <> '' AND author NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY author ORDER BY c DESC LIMIT {limit}",
-                cmd =>
-                {
-                    cmd.Parameters.AddWithValue("@g", guildId);
-                    if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
-                }).ConfigureAwait(false);
-
-            var topListeners = new List<Audio8RankedListener>(5);
-            await using (var cmd = new MySqlCommand(
-                $"SELECT l.user_id, COUNT(*) AS c, COALESCE(SUM(h.duration_ms), 0) FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g{joinSinceClause} GROUP BY l.user_id ORDER BY c DESC LIMIT 5", conn)
+            var topListeners = new List<Audio8RankedListener>(Math.Min(limit, 5));
+            if (parts.HasFlag(Audio8StatsParts.Listeners))
             {
-                CommandTimeout = CommandTimeoutSeconds
-            })
-            {
+                await using var cmd = new MySqlCommand(
+                    $"SELECT l.user_id, COUNT(*) AS c, COALESCE(SUM(h.duration_ms), 0) FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g{joinSinceClause} GROUP BY l.user_id ORDER BY c DESC LIMIT {Math.Min(limit, 5)}", conn)
+                {
+                    CommandTimeout = CommandTimeoutSeconds
+                };
                 cmd.Parameters.AddWithValue("@g", guildId);
                 if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
 
@@ -692,7 +718,12 @@ namespace sblngavnav6.Audio8
             return new Audio8GuildStats(totalPlays, totalDurationMs, uniqueTracks, topTracks, topAuthors, topListeners);
         }
 
-        public async Task<Audio8UserStats> GetUserStatsAsync(ulong guildId, ulong userId, DateTime? sinceUtc = null, int limit = 5)
+        public async Task<Audio8UserStats> GetUserStatsAsync(
+            ulong guildId,
+            ulong userId,
+            DateTime? sinceUtc = null,
+            int limit = 5,
+            Audio8StatsParts parts = Audio8StatsParts.AllUser)
         {
             limit = Math.Clamp(limit, 1, 10);
             await TryFlushBeforeStatsAsync().ConfigureAwait(false);
@@ -704,47 +735,54 @@ namespace sblngavnav6.Audio8
             int totalPlays = 0, uniqueTracks = 0;
             long totalDurationMs = 0;
 
-            await using (var cmd = new MySqlCommand(
-                $"SELECT COUNT(*), COALESCE(SUM(h.duration_ms), 0), COUNT(DISTINCT h.track_key) FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause}", conn)
+            if (parts.HasFlag(Audio8StatsParts.Totals))
             {
-                CommandTimeout = CommandTimeoutSeconds
-            })
-            {
-                cmd.Parameters.AddWithValue("@g", guildId);
-                cmd.Parameters.AddWithValue("@u", userId);
-                if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
-
-                await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
-                if (await r.ReadAsync().ConfigureAwait(false))
+                await using (var cmd = new MySqlCommand(
+                    $"SELECT COUNT(*), COALESCE(SUM(h.duration_ms), 0), COUNT(DISTINCT h.track_key) FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause}", conn)
                 {
-                    totalPlays = Convert.ToInt32(r.GetValue(0));
-                    totalDurationMs = Convert.ToInt64(r.GetValue(1));
-                    uniqueTracks = Convert.ToInt32(r.GetValue(2));
+                    CommandTimeout = CommandTimeoutSeconds
+                })
+                {
+                    cmd.Parameters.AddWithValue("@g", guildId);
+                    cmd.Parameters.AddWithValue("@u", userId);
+                    if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
+
+                    await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
+                    if (await r.ReadAsync().ConfigureAwait(false))
+                    {
+                        totalPlays = Convert.ToInt32(r.GetValue(0));
+                        totalDurationMs = Convert.ToInt64(r.GetValue(1));
+                        uniqueTracks = Convert.ToInt32(r.GetValue(2));
+                    }
                 }
+
+                if (totalPlays == 0)
+                    return new Audio8UserStats(0, 0, 0, [], []);
             }
 
-            if (totalPlays == 0)
-                return new Audio8UserStats(0, 0, 0, [], []);
+            var topTracks = parts.HasFlag(Audio8StatsParts.Tracks)
+                ? await ReadTopTracksAsync(
+                    conn,
+                    $"SELECT MAX(h.title), MAX(h.author), COUNT(*) AS c FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause} GROUP BY h.track_key ORDER BY c DESC LIMIT {limit}",
+                    cmd =>
+                    {
+                        cmd.Parameters.AddWithValue("@g", guildId);
+                        cmd.Parameters.AddWithValue("@u", userId);
+                        if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
+                    }).ConfigureAwait(false)
+                : [];
 
-            var topTracks = await ReadTopTracksAsync(
-                conn,
-                $"SELECT MAX(h.title), MAX(h.author), COUNT(*) AS c FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause} GROUP BY h.track_key ORDER BY c DESC LIMIT {limit}",
-                cmd =>
-                {
-                    cmd.Parameters.AddWithValue("@g", guildId);
-                    cmd.Parameters.AddWithValue("@u", userId);
-                    if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
-                }).ConfigureAwait(false);
-
-            var topAuthors = await ReadTopAuthorsAsync(
-                conn,
-                $"SELECT h.author, COUNT(*) AS c FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause} AND h.author <> '' AND h.author NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY h.author ORDER BY c DESC LIMIT {limit}",
-                cmd =>
-                {
-                    cmd.Parameters.AddWithValue("@g", guildId);
-                    cmd.Parameters.AddWithValue("@u", userId);
-                    if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
-                }).ConfigureAwait(false);
+            var topAuthors = parts.HasFlag(Audio8StatsParts.Authors)
+                ? await ReadTopAuthorsAsync(
+                    conn,
+                    $"SELECT h.author, COUNT(*) AS c FROM play_listeners l INNER JOIN play_history h ON h.id = l.play_id WHERE l.guild_id = @g AND l.user_id = @u{joinSinceClause} AND h.author <> '' AND h.author NOT IN ('unknown', 'unknown artist', 'discord') GROUP BY h.author ORDER BY c DESC LIMIT {limit}",
+                    cmd =>
+                    {
+                        cmd.Parameters.AddWithValue("@g", guildId);
+                        cmd.Parameters.AddWithValue("@u", userId);
+                        if (sinceUtc.HasValue) cmd.Parameters.AddWithValue("@since", sinceUtc.Value);
+                    }).ConfigureAwait(false)
+                : [];
 
             return new Audio8UserStats(totalPlays, totalDurationMs, uniqueTracks, topTracks, topAuthors);
         }
@@ -819,8 +857,13 @@ namespace sblngavnav6.Audio8
                             continue;
 
                         var url = $"https://open.spotify.com/track/{trackId}";
-                        var key = r.IsDBNull(1) || string.IsNullOrWhiteSpace(r.GetString(1)) ? "u:" + url : r.GetString(1);
-                        if (seen.Add(key) && seen.Add("u:" + url))
+                        var canonicalKey = "u:" + url;
+                        var sourceKey = r.IsDBNull(1) ? null : r.GetString(1);
+                        var key = string.IsNullOrWhiteSpace(sourceKey) ? canonicalKey : sourceKey;
+
+                        var addedCanonical = seen.Add(canonicalKey);
+                        var addedKey = key == canonicalKey || seen.Add(key);
+                        if (addedCanonical && addedKey)
                             likes.Add(new Audio8RadioCandidate(url, key));
                     }
                 }

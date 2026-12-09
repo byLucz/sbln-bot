@@ -32,17 +32,12 @@ namespace sblngavnav6.Audio8
         [Command("лавастат")]
         public async Task LavaStatsAsync()
         {
-            if (!_service.Stats.TryGetSnapshot(out var stats, out var age))
+            var card = await Audio8StatsV2.LoadLavaStatsAsync(_service, _reserve, _spotify, _db);
+            if (card is null)
             {
                 await ReplyAsync("Статы пока нет...");
                 return;
             }
-
-            var card = Audio8StatsV2.LavaStats(
-                stats,
-                age,
-                await _service.BuildStatsContextAsync(_db, _spotify),
-                await _reserve.StatusAsync());
 
             await ComponentsV2Handler.SendAsync(Context.Channel, card);
         }
@@ -59,37 +54,14 @@ namespace sblngavnav6.Audio8
             }
 
             var (periodKey, targetUser) = ParseStatsQuery(arg);
-            var (sinceUtc, periodLabel) = Audio8StatsV2.ResolvePeriod(periodKey);
 
             try
             {
-                if (targetUser is not null)
-                {
-                    var userStats = await _db.GetUserStatsAsync(Context.Guild.Id, targetUser.Id, sinceUtc);
-                    var userLabel = targetUser is IGuildUser gu ? gu.DisplayName : targetUser.Username;
-                    var card = Audio8StatsV2.UserStats(
-                        userLabel,
-                        Utils.Chat.Avatar(targetUser),
-                        targetUser.Id,
-                        periodKey,
-                        periodLabel,
-                        "ov",
-                        userStats);
+                var card = targetUser is not null
+                    ? await Audio8StatsV2.LoadUserStatsAsync(_db, Context.Guild, Context.Client, targetUser.Id, targetUser, "ov", periodKey)
+                    : await Audio8StatsV2.LoadGuildStatsAsync(_db, Context.Guild, "ov", periodKey);
 
-                    await ComponentsV2Handler.SendAsync(Context.Channel, card);
-                    return;
-                }
-
-                var guildStats = await _db.GetGuildStatsAsync(Context.Guild.Id, sinceUtc);
-                var guildCard = Audio8StatsV2.GuildStats(
-                    Context.Guild.Name,
-                    periodKey,
-                    periodLabel,
-                    "ov",
-                    guildStats,
-                    id => Context.Guild.GetUser(id)?.DisplayName ?? $"<@{id}>");
-
-                await ComponentsV2Handler.SendAsync(Context.Channel, guildCard);
+                await ComponentsV2Handler.SendAsync(Context.Channel, card);
             }
             catch (Exception ex)
             {
@@ -153,17 +125,12 @@ namespace sblngavnav6.Audio8
 
             await component.DeferAsync();
 
-            if (!_service.Stats.TryGetSnapshot(out var stats, out var age))
+            var card = await Audio8StatsV2.LoadLavaStatsAsync(_service, _reserve, _spotify, _db);
+            if (card is null)
             {
                 await component.FollowupAsync("Статы пока нет...", ephemeral: true);
                 return;
             }
-
-            var card = Audio8StatsV2.LavaStats(
-                stats,
-                age,
-                await _service.BuildStatsContextAsync(_db, _spotify),
-                await _reserve.StatusAsync());
 
             await ComponentsV2Handler.TryUpdateAsync(component, card);
         }
@@ -187,44 +154,22 @@ namespace sblngavnav6.Audio8
                 scope = Context.User.Id.ToString();
 
             await component.DeferAsync();
-            var (sinceUtc, periodLabel) = Audio8StatsV2.ResolvePeriod(periodKey);
-            var limit = tab is "tr" or "au" ? 9 : 5;
 
             try
             {
+                MessageComponent card = null;
                 if (scope == "g")
                 {
-                    var guildStats = await _db.GetGuildStatsAsync(Context.Guild.Id, sinceUtc, limit);
-                    var card = Audio8StatsV2.GuildStats(
-                        Context.Guild.Name,
-                        periodKey,
-                        periodLabel,
-                        tab,
-                        guildStats,
-                        id => Context.Guild.GetUser(id)?.DisplayName ?? $"<@{id}>");
-
-                    await ComponentsV2Handler.TryUpdateAsync(component, card);
-                    return;
+                    card = await Audio8StatsV2.LoadGuildStatsAsync(_db, Context.Guild, tab, periodKey);
                 }
-
-                if (ulong.TryParse(scope, out var userId))
+                else if (ulong.TryParse(scope, out var userId))
                 {
-                    var user = Context.Guild.GetUser(userId) ?? (IUser)await Context.Client.GetUserAsync(userId);
-                    var userLabel = user is IGuildUser gu ? gu.DisplayName : user?.Username ?? $"<@{userId}>";
-                    var avatarUrl = user is not null ? Utils.Chat.Avatar(user) : Utils.Chat.DefaultAvatar;
-                    var userStats = await _db.GetUserStatsAsync(Context.Guild.Id, userId, sinceUtc, limit);
-
-                    var card = Audio8StatsV2.UserStats(
-                        userLabel,
-                        avatarUrl,
-                        userId,
-                        periodKey,
-                        periodLabel,
-                        tab,
-                        userStats);
-
-                    await ComponentsV2Handler.TryUpdateAsync(component, card);
+                    var knownUser = userId == Context.User.Id ? Context.User : null;
+                    card = await Audio8StatsV2.LoadUserStatsAsync(_db, Context.Guild, Context.Client, userId, knownUser, tab, periodKey);
                 }
+
+                if (card is not null)
+                    await ComponentsV2Handler.TryUpdateAsync(component, card);
             }
             catch (Exception ex)
             {

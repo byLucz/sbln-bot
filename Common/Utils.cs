@@ -192,18 +192,29 @@ namespace sblngavnav6.Common
                 return builder.ToString();
             }
 
-            public static string Truncate(string s, int max)
+            public static string FitUnicode(string? value, int limit, bool stripCarriageReturn = false, bool ellipsisOnSingleChar = false)
             {
-                if (max <= 0 || string.IsNullOrEmpty(s)) return "";
-                s = s.Replace("\r", "");
-                if (s.Length <= max) return s;
+                if (limit <= 0 || string.IsNullOrEmpty(value))
+                    return string.Empty;
 
-                var cut = max - 1;
-                if (cut > 0 && char.IsHighSurrogate(s[cut - 1]))
+                if (stripCarriageReturn)
+                    value = value.Replace("\r", "");
+
+                if (value.Length <= limit)
+                    return value;
+
+                if (limit == 1 && !ellipsisOnSingleChar)
+                    return char.IsHighSurrogate(value[0]) ? string.Empty : value[..1];
+
+                var cut = limit - 1;
+                if (cut > 0 && char.IsHighSurrogate(value[cut - 1]))
                     cut--;
 
-                return cut > 0 ? s[..cut] + "…" : "…";
+                return cut > 0 ? value[..cut] + "…" : "…";
             }
+
+            public static string Truncate(string s, int max) =>
+                FitUnicode(s, max, stripCarriageReturn: true, ellipsisOnSingleChar: true);
 
             public static string StripEmoji(string? s)
             {

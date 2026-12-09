@@ -2,8 +2,10 @@ using Discord;
 using Discord.WebSocket;
 using MySqlConnector;
 using sblngavnav6.Common;
+using sblngavnav6.Services;
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using static sblngavnav6.Data.DataRoots;
 
 namespace sblngavnav6.Data
@@ -35,10 +37,28 @@ namespace sblngavnav6.Data
                 await conn.OpenAsync().ConfigureAwait(false);
                 return true;
             }
-            catch (Exception ex) when (ex is MySqlException or TimeoutException)
+            catch (MySqlException ex)
             {
+                await LoggingService.LogErrorAsync(
+                    "DB",
+                    $"Ошибка подключения к MySQL (код {ex.Number}, {ex.ErrorCode}): {SanitizeDbError(ex.Message)}")
+                    .ConfigureAwait(false);
                 return false;
             }
+            catch (TimeoutException ex)
+            {
+                await LoggingService.LogErrorAsync(
+                    "DB",
+                    $"Таймаут подключения к MySQL: {SanitizeDbError(ex.Message)}")
+                    .ConfigureAwait(false);
+                return false;
+            }
+        }
+
+        private static string SanitizeDbError(string raw)
+        {
+            var line = Utils.Text.FirstMeaningfulLine(raw, "причина неизвестна", 300);
+            return Regex.Replace(line, @"(?i)\b(?:pwd|password)\s*=\s*[^;\s]+", "pwd=[redacted]");
         }
 
         private static MySqlCommand Command(MySqlConnection conn, string sql, Action<MySqlCommand> bind, MySqlTransaction tx = null)

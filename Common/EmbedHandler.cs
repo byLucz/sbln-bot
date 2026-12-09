@@ -136,23 +136,8 @@ namespace sblngavnav6.Common
 
         public static Task<Embed> BuildAsync(EmbedSpec spec) => Task.FromResult(Build(spec));
 
-        private static string Fit(string value, int limit)
-        {
-            if (limit <= 0 || string.IsNullOrEmpty(value))
-                return string.Empty;
-
-            if (value.Length <= limit)
-                return value;
-
-            if (limit == 1)
-                return char.IsHighSurrogate(value[0]) ? string.Empty : value[..1];
-
-            var cut = limit - 1;
-            if (cut > 0 && char.IsHighSurrogate(value[cut - 1]))
-                cut--;
-
-            return cut > 0 ? value[..cut] + "…" : "…";
-        }
+        private static string Fit(string value, int limit) =>
+            Utils.Text.FitUnicode(value, limit);
 
         public static string Link(string url)
         {

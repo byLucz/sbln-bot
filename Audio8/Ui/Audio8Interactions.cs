@@ -420,8 +420,6 @@ namespace sblngavnav6.Audio8
                 return;
 
             _service.RecordTrackStarted();
-            player.RecordSessionTrack();
-            player.MarkPlayedInSession(args.Track);
             _db.EnqueuePlay(player.GuildId, args.Track, _service.GetVoiceListenerIds(player.GuildId));
 
             var channel = _service.ResolveTextChannel(player);

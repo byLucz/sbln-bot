@@ -617,7 +617,7 @@ namespace sblngavnav6.Audio8
                 return;
             }
 
-            var current = player.Position?.Position ?? TimeSpan.Zero;
+            var current = player.GetEffectivePosition();
             if (!TryParseSeek(timecode, current, out var position))
             {
                 await ReplyAsync(embed: await Audio8Embeds.Error("перейти", "формат `мм:сс`, `чч:мм:сс` или сдвиг `+30` / `-15` / `+1:30`"));
@@ -628,6 +628,7 @@ namespace sblngavnav6.Audio8
             var icon = position < current ? "⏪" : "⏩";
 
             await player.SeekAsync(position);
+            _ = _service.SaveSnapshotNowAsync(force: true);
             await ReplyAsync(embed: await Audio8Embeds.Info("перейти", $"{icon} Перемотал на **{FormatTime(position)}**"));
         }
 

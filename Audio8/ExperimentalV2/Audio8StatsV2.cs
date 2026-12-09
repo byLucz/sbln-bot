@@ -1,4 +1,5 @@
 using Discord;
+using Discord.WebSocket;
 using Lavalink4NET.Rest.Entities.Usage;
 using sblngavnav6.Common;
 using static sblngavnav6.Common.Utils.Text;
@@ -23,6 +24,74 @@ namespace sblngavnav6.Audio8
             ("tr", "Треки", "🎵"),
             ("au", "Авторы", "👤")
         ];
+
+        public static async Task<MessageComponent> LoadLavaStatsAsync(
+            Audio8Service service,
+            Audio8Reserve reserve,
+            Audio8SpotifyService spotify,
+            Audio8Db db)
+        {
+            if (!service.Stats.TryGetSnapshot(out var stats, out var age))
+                return null;
+
+            return LavaStats(
+                stats,
+                age,
+                await service.BuildStatsContextAsync(db, spotify).ConfigureAwait(false),
+                await reserve.StatusAsync().ConfigureAwait(false));
+        }
+
+        public static async Task<MessageComponent> LoadGuildStatsAsync(
+            Audio8Db db,
+            SocketGuild guild,
+            string tab,
+            string periodKey)
+        {
+            tab = NormalizeGuildTab(tab);
+            var (sinceUtc, periodLabel) = ResolvePeriod(periodKey);
+            var (parts, limit) = tab switch
+            {
+                "tr" => (Audio8StatsParts.Tracks, 9),
+                "au" => (Audio8StatsParts.Authors, 9),
+                "ls" => (Audio8StatsParts.Listeners, 5),
+                _ => (Audio8StatsParts.GuildOverview, 3)
+            };
+
+            var stats = await db.GetGuildStatsAsync(guild.Id, sinceUtc, limit, parts).ConfigureAwait(false);
+            return GuildStats(
+                guild.Name,
+                periodKey,
+                periodLabel,
+                tab,
+                stats,
+                id => guild.GetUser(id)?.DisplayName ?? $"<@{id}>");
+        }
+
+        public static async Task<MessageComponent> LoadUserStatsAsync(
+            Audio8Db db,
+            SocketGuild guild,
+            IDiscordClient client,
+            ulong userId,
+            IUser knownUser,
+            string tab,
+            string periodKey)
+        {
+            tab = NormalizeUserTab(tab);
+            var (sinceUtc, periodLabel) = ResolvePeriod(periodKey);
+            var (parts, limit) = tab switch
+            {
+                "tr" => (Audio8StatsParts.Tracks, 9),
+                "au" => (Audio8StatsParts.Authors, 9),
+                _ => (Audio8StatsParts.UserOverview, 3)
+            };
+
+            var user = knownUser ?? guild.GetUser(userId) ?? await client.GetUserAsync(userId).ConfigureAwait(false);
+            var userLabel = user is IGuildUser gu ? gu.DisplayName : user?.Username ?? $"<@{userId}>";
+            var avatarUrl = user is not null ? Utils.Chat.Avatar(user) : Utils.Chat.DefaultAvatar;
+            var stats = await db.GetUserStatsAsync(guild.Id, userId, sinceUtc, limit, parts).ConfigureAwait(false);
+
+            return UserStats(userLabel, avatarUrl, userId, periodKey, periodLabel, tab, stats);
+        }
 
         public static (DateTime? SinceUtc, string Label) ResolvePeriod(string key) => key switch
         {
@@ -141,7 +210,7 @@ namespace sblngavnav6.Audio8
             var card = ComponentsV2Handler.MusicCard()
                 .HeaderWithButton(
                     $"## {EmbedHandler.MusicFooter}, статистика",
-                    "Моя стата",
+                    "Моя",
                     $"{Controls.MusicStatsV2}:h:me:ov:{periodKey}",
                     ButtonStyle.Secondary,
                     new Emoji("👤"))
@@ -153,44 +222,50 @@ namespace sblngavnav6.Audio8
                     new Emoji("🏆"),
                     disabled: tab == "ls");
 
-            if (stats.TotalPlays == 0)
+            switch (tab)
             {
-                card.Divider().Text("*за этот период прослушиваний нет*");
-            }
-            else
-            {
-                switch (tab)
-                {
-                    case "tr":
-                        card.Divider().Text(FormatTracksTab("🎵 Топ треков", stats.TopTracks));
-                        break;
+                case "tr":
+                    card.Divider().Text(stats.TopTracks.Count == 0
+                        ? "*за этот период прослушиваний нет*"
+                        : FormatTracksTab("🎵 Топ треков", stats.TopTracks));
+                    break;
 
-                    case "au":
-                        card.Divider().Text(FormatAuthorsTab("👤 Популярные авторы", stats.TopAuthors));
-                        break;
+                case "au":
+                    card.Divider().Text(stats.TopAuthors.Count == 0
+                        ? "*за этот период прослушиваний нет*"
+                        : FormatAuthorsTab("👤 Популярные авторы", stats.TopAuthors));
+                    break;
 
-                    case "ls":
+                case "ls":
+                    if (stats.TopListeners.Count == 0)
+                        card.Divider().Text("*за этот период прослушиваний нет*");
+                    else
                         AppendListenersTab(card, stats.TopListeners, periodKey, userName);
+                    break;
+
+                default:
+                    if (stats.TotalPlays == 0)
+                    {
+                        card.Divider().Text("*за этот период прослушиваний нет*");
                         break;
+                    }
 
-                    default:
-                        AppendOverviewKpi(card, stats.TotalPlays, stats.UniqueTracks, stats.TotalDurationMs);
+                    AppendOverviewKpi(card, stats.TotalPlays, stats.UniqueTracks, stats.TotalDurationMs);
 
-                        var blocks = new List<string>();
-                        if (stats.TopTracks.Count > 0)
-                            blocks.Add("**🎵 Топ треков**\n" + FormatCompactTracks(stats.TopTracks.Take(3)));
+                    var blocks = new List<string>();
+                    if (stats.TopTracks.Count > 0)
+                        blocks.Add("**🎵 Топ треков**\n" + FormatCompactTracks(stats.TopTracks.Take(3)));
 
-                        if (stats.TopListeners.Count > 0)
-                        {
-                            blocks.Add("**🏆 Топ слушателей**\n" + string.Join("\n",
-                                stats.TopListeners.Take(3).Select((l, i) =>
-                                    $"{RankMedal(i)} **{Truncate(userName(l.UserId), 28)}** - {l.Plays} ({FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, l.DurationMs)))})")));
-                        }
+                    if (stats.TopListeners.Count > 0)
+                    {
+                        blocks.Add("**🏆 Топ слушателей**\n" + string.Join("\n",
+                            stats.TopListeners.Take(3).Select((l, i) =>
+                                $"{RankMedal(i)} **{Truncate(userName(l.UserId), 28)}** - {l.Plays} ({FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, l.DurationMs)))})")));
+                    }
 
-                        if (blocks.Count > 0)
-                            card.Divider().Text(string.Join("\n\n", blocks));
-                        break;
-                }
+                    if (blocks.Count > 0)
+                        card.Divider().Text(string.Join("\n\n", blocks));
+                    break;
             }
 
             return card
@@ -226,40 +301,43 @@ namespace sblngavnav6.Audio8
                     avatarUrl,
                     displayName);
 
-            if (stats.TotalPlays == 0)
+            switch (tab)
             {
-                card.Divider().Text("*за этот период прослушиваний нет*");
-            }
-            else
-            {
-                switch (tab)
-                {
-                    case "tr":
-                        card.Divider().Text(FormatTracksTab("🎵 Любимые треки", stats.TopTracks));
+                case "tr":
+                    card.Divider().Text(stats.TopTracks.Count == 0
+                        ? "*за этот период прослушиваний нет*"
+                        : FormatTracksTab("🎵 Любимые треки", stats.TopTracks));
+                    break;
+
+                case "au":
+                    card.Divider().Text(stats.TopAuthors.Count == 0
+                        ? "*за этот период прослушиваний нет*"
+                        : FormatAuthorsTab("👤 Кого слушает чаще", stats.TopAuthors));
+                    break;
+
+                default:
+                    if (stats.TotalPlays == 0)
+                    {
+                        card.Divider().Text("*за этот период прослушиваний нет*");
                         break;
+                    }
 
-                    case "au":
-                        card.Divider().Text(FormatAuthorsTab("👤 Кого слушает чаще", stats.TopAuthors));
-                        break;
+                    AppendOverviewKpi(card, stats.TotalPlays, stats.UniqueTracks, stats.TotalDurationMs);
 
-                    default:
-                        AppendOverviewKpi(card, stats.TotalPlays, stats.UniqueTracks, stats.TotalDurationMs);
+                    var blocks = new List<string>();
+                    if (stats.TopTracks.Count > 0)
+                        blocks.Add("**🎵 Любимые треки**\n" + FormatCompactTracks(stats.TopTracks.Take(3)));
 
-                        var blocks = new List<string>();
-                        if (stats.TopTracks.Count > 0)
-                            blocks.Add("**🎵 Любимые треки**\n" + FormatCompactTracks(stats.TopTracks.Take(3)));
+                    if (stats.TopAuthors.Count > 0)
+                    {
+                        blocks.Add("**👤 Кого слушает чаще**\n" + string.Join("\n",
+                            stats.TopAuthors.Take(3).Select((a, i) =>
+                                $"{RankMedal(i)} **{Truncate(a.Author, 45)}** ({a.Plays})")));
+                    }
 
-                        if (stats.TopAuthors.Count > 0)
-                        {
-                            blocks.Add("**👤 Кого слушает чаще**\n" + string.Join("\n",
-                                stats.TopAuthors.Take(3).Select((a, i) =>
-                                    $"{RankMedal(i)} **{Truncate(a.Author, 45)}** ({a.Plays})")));
-                        }
-
-                        if (blocks.Count > 0)
-                            card.Divider().Text(string.Join("\n\n", blocks));
-                        break;
-                }
+                    if (blocks.Count > 0)
+                        card.Divider().Text(string.Join("\n\n", blocks));
+                    break;
             }
 
             return card
@@ -310,7 +388,7 @@ namespace sblngavnav6.Audio8
                 var l = listeners[i];
                 var dur = FormatAge(TimeSpan.FromMilliseconds(Math.Max(0, l.DurationMs)));
                 var name = Truncate(userName(l.UserId), 32);
-                var title = i < 3 ? $"**{RankMedal(i)} {name}**" : $"{i + 1} {name}";
+                var title = i < 3 ? $"**{RankMedal(i)} {name}**" : $"{i + 1}) {name}";
                 var line = $"{title}\n{l.Plays} {Audio8Embeds.TrackWord(l.Plays)}, {dur}";
 
                 card.HeaderWithButton(
@@ -330,7 +408,7 @@ namespace sblngavnav6.Audio8
             var lines = tracks.Take(9).Select((t, i) =>
             {
                 var name = FormatTrackName(t);
-                return i < 3 ? $"**{i + 1} {name}** ({t.Plays})" : $"{i + 1} {name} ({t.Plays})";
+                return i < 3 ? $"**{i + 1}) {name}** ({t.Plays})" : $"{i + 1}) {name} ({t.Plays})";
             });
             return $"**{title}**\n" + string.Join("\n", lines);
         }
@@ -343,7 +421,7 @@ namespace sblngavnav6.Audio8
             var lines = authors.Take(9).Select((a, i) =>
             {
                 var name = Truncate(a.Author, 45);
-                return i < 3 ? $"**{i + 1} {name}** ({a.Plays})" : $"{i + 1} {name} ({a.Plays})";
+                return i < 3 ? $"**{i + 1}) {name}** ({a.Plays})" : $"{i + 1}) {name} ({a.Plays})";
             });
             return $"**{title}**\n" + string.Join("\n", lines);
         }
@@ -359,7 +437,7 @@ namespace sblngavnav6.Audio8
             0 => "🥇",
             1 => "🥈",
             2 => "🥉",
-            _ => $"{index + 1}"
+            _ => $"{index + 1})"
         };
 
         private static string NormalizeGuildTab(string tab) =>

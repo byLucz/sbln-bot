@@ -94,23 +94,8 @@ namespace sblngavnav6.Common
             }
         }
 
-        public static string Fit(string value, int limit)
-        {
-            if (limit <= 0 || string.IsNullOrEmpty(value))
-                return string.Empty;
-
-            if (value.Length <= limit)
-                return value;
-
-            if (limit == 1)
-                return char.IsHighSurrogate(value[0]) ? string.Empty : value[..1];
-
-            var cut = limit - 1;
-            if (cut > 0 && char.IsHighSurrogate(value[cut - 1]))
-                cut--;
-
-            return cut > 0 ? value[..cut] + "…" : "…";
-        }
+        public static string Fit(string value, int limit) =>
+            Utils.Text.FitUnicode(value, limit);
     }
 
     internal sealed class V2Budget
@@ -132,10 +117,19 @@ namespace sblngavnav6.Common
             if (configure is null || !_budget.CanAdd(1))
                 return this;
 
+            var beforeCount = _budget.ComponentCount;
+            var beforeText = _budget.RemainingText;
             var card = new V2CardBuilder(accentColor, _budget);
             configure(card);
             if (card.HasContent)
+            {
                 _root.AddComponent(card.Container);
+            }
+            else
+            {
+                _budget.ComponentCount = beforeCount;
+                _budget.RemainingText = beforeText;
+            }
             return this;
         }
 

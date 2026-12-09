@@ -28,15 +28,20 @@ namespace sblngavnav6.Audio8
         private readonly Lock _sessionLock = new();
         private readonly Lock _radioLock = new();
         private readonly HashSet<string> _sessionTrackKeys = new(StringComparer.Ordinal);
+        private readonly Queue<string> _sessionTrackOrder = new();
         private readonly Queue<LavalinkTrack> _radioBuffer = new();
         private Func<Audio8Player, Task> _onDisposing;
         private volatile TaskCompletionSource<bool> _trackStartAwaiter;
         private string _announcedKey;
         private DateTimeOffset _announcedAt;
         private long _nowPlayingGeneration;
+        private long _radioEpoch;
         private int _sessionTracks;
         private TimeSpan _sessionListened;
         private DateTimeOffset? _sessionActiveSince;
+        private bool _sessionTrackActive;
+        private string _sessionActiveKey;
+        private (string TrackKey, TimeSpan Position)? _explicitSeek;
 
         public Audio8Player(
             IPlayerProperties<Audio8Player, Audio8PlayerOptions> properties,
@@ -112,6 +117,10 @@ namespace sblngavnav6.Audio8
 
         public bool AutoplayEnabled { get; set; }
 
+        internal long RadioEpoch => Interlocked.Read(ref _radioEpoch);
+
+        internal long BumpRadioEpoch() => Interlocked.Increment(ref _radioEpoch);
+
         public bool ToggleRepeat()
         {
             var enabled = !RepeatEnabled;
@@ -122,6 +131,8 @@ namespace sblngavnav6.Audio8
         public bool ToggleAutoplay()
         {
             AutoplayEnabled = !AutoplayEnabled;
+            if (!AutoplayEnabled)
+                BumpRadioEpoch();
             return AutoplayEnabled;
         }
 
@@ -133,9 +144,12 @@ namespace sblngavnav6.Audio8
             var key = Audio8Service.TrackKey(track);
             lock (_radioLock)
             {
-                if (_sessionTrackKeys.Count >= Limits.MaxRadioHistory)
-                    _sessionTrackKeys.Clear();
-                _sessionTrackKeys.Add(key);
+                if (!_sessionTrackKeys.Add(key))
+                    return;
+
+                _sessionTrackOrder.Enqueue(key);
+                while (_sessionTrackKeys.Count > Limits.MaxRadioHistory && _sessionTrackOrder.TryDequeue(out var oldest))
+                    _sessionTrackKeys.Remove(oldest);
             }
         }
 
@@ -274,26 +288,66 @@ namespace sblngavnav6.Audio8
             }
         }
 
-        internal void RecordSessionTrack()
+        internal bool RecordSessionTrackStart(LavalinkTrack track)
         {
+            if (SilentMode || track is null)
+                return false;
+
+            var key = Audio8Service.TrackKey(track);
             lock (_sessionLock)
             {
+                if (_sessionTrackActive && _sessionActiveKey == key)
+                    return false;
+
+                _sessionTrackActive = true;
+                _sessionActiveKey = key;
                 _sessionTracks++;
-                _sessionActiveSince ??= DateTimeOffset.UtcNow;
+                if (!IsPaused && State is not PlayerState.Paused)
+                    _sessionActiveSince ??= DateTimeOffset.UtcNow;
+                return true;
+            }
+        }
+
+        internal void MarkRestoredSessionTrack(LavalinkTrack track, bool listening)
+        {
+            if (track is null)
+                return;
+
+            var key = Audio8Service.TrackKey(track);
+            lock (_sessionLock)
+            {
+                _sessionTrackActive = true;
+                _sessionActiveKey = key;
+                if (listening && !SilentMode)
+                    _sessionActiveSince ??= DateTimeOffset.UtcNow;
             }
         }
 
         internal void PauseSessionListening()
         {
             lock (_sessionLock)
-            {
-                if (_sessionActiveSince is not { } since)
-                    return;
+                PauseSessionListeningLocked();
+        }
 
-                var elapsed = DateTimeOffset.UtcNow - since;
-                if (elapsed > TimeSpan.Zero)
-                    _sessionListened += elapsed;
-                _sessionActiveSince = null;
+        private void PauseSessionListeningLocked()
+        {
+            if (_sessionActiveSince is not { } since)
+                return;
+
+            var elapsed = DateTimeOffset.UtcNow - since;
+            if (elapsed > TimeSpan.Zero)
+                _sessionListened += elapsed;
+            _sessionActiveSince = null;
+        }
+
+        internal void EndSessionTrack()
+        {
+            lock (_sessionLock)
+            {
+                PauseSessionListeningLocked();
+                _sessionTrackActive = false;
+                _sessionActiveKey = null;
+                _explicitSeek = null;
             }
         }
 
@@ -313,7 +367,24 @@ namespace sblngavnav6.Audio8
                 _sessionTracks = Math.Max(0, tracks);
                 _sessionListened = TimeSpan.FromMilliseconds(Math.Max(0, listenedMs));
                 _sessionActiveSince = null;
+                _sessionTrackActive = false;
+                _sessionActiveKey = null;
+                _explicitSeek = null;
             }
+        }
+
+        internal TimeSpan GetEffectivePosition()
+        {
+            if (CurrentTrack is { } track)
+            {
+                lock (_sessionLock)
+                {
+                    if (_explicitSeek is { } seek && seek.TrackKey == Audio8Service.TrackKey(track))
+                        return seek.Position;
+                }
+            }
+
+            return Position?.Position ?? TimeSpan.Zero;
         }
 
         internal (int Tracks, TimeSpan Listened) SnapshotSession()
@@ -332,6 +403,16 @@ namespace sblngavnav6.Audio8
             }
         }
 
+        public override async ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default)
+        {
+            await base.SeekAsync(position, cancellationToken).ConfigureAwait(false);
+            if (CurrentTrack is { } track)
+            {
+                lock (_sessionLock)
+                    _explicitSeek = (Audio8Service.TrackKey(track), position);
+            }
+        }
+
         public override async ValueTask PauseAsync(CancellationToken cancellationToken = default)
         {
             await base.PauseAsync(cancellationToken).ConfigureAwait(false);
@@ -341,30 +422,44 @@ namespace sblngavnav6.Audio8
         public override async ValueTask ResumeAsync(CancellationToken cancellationToken = default)
         {
             await base.ResumeAsync(cancellationToken).ConfigureAwait(false);
-            ResumeSessionListening();
+            lock (_sessionLock)
+            {
+                _explicitSeek = null;
+                if (!SilentMode && CurrentTrack is not null)
+                    _sessionActiveSince ??= DateTimeOffset.UtcNow;
+            }
         }
 
         public override async ValueTask StopAsync(CancellationToken cancellationToken = default)
         {
-            PauseSessionListening();
+            EndSessionTrack();
             await base.StopAsync(cancellationToken).ConfigureAwait(false);
         }
 
         protected override ValueTask NotifyTrackStartedAsync(ITrackQueueItem track, CancellationToken cancellationToken = default)
         {
             Interlocked.Exchange(ref _trackStartAwaiter, null)?.TrySetResult(true);
+            lock (_sessionLock)
+                _explicitSeek = null;
+
+            if (!SilentMode && (track?.Track ?? CurrentTrack) is { } started)
+            {
+                RecordSessionTrackStart(started);
+                MarkPlayedInSession(started);
+            }
+
             return base.NotifyTrackStartedAsync(track, cancellationToken);
         }
 
         protected override ValueTask NotifyTrackEndedAsync(ITrackQueueItem queueItem, Lavalink4NET.Protocol.Payloads.Events.TrackEndReason endReason, CancellationToken cancellationToken = default)
         {
-            PauseSessionListening();
+            EndSessionTrack();
             return base.NotifyTrackEndedAsync(queueItem, endReason, cancellationToken);
         }
 
         protected override async ValueTask DisposeAsyncCore()
         {
-            PauseSessionListening();
+            EndSessionTrack();
             CancelTrackStartWait();
             var cleanup = Interlocked.Exchange(ref _onDisposing, null)?.Invoke(this) ?? Task.CompletedTask;
             await base.DisposeAsyncCore().ConfigureAwait(false);
