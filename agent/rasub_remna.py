@@ -430,7 +430,7 @@ def chebur_probe_live(check_id):
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=CHEBUR_PROBE_TIMEOUT, context=CONTEXT) as resp:
+        with urllib.request.urlopen(req, timeout=CHEBUR_PROBE_TIMEOUT, context=HTTP) as resp:
             lines = []
             for raw_line in resp:
                 lines.append(raw_line.decode("utf-8", "replace"))
@@ -533,7 +533,7 @@ def chebur_check_one(raw_target, run_probe=True):
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=CHEBUR_TIMEOUT, context=CONTEXT) as resp:
+        with urllib.request.urlopen(req, timeout=CHEBUR_TIMEOUT, context=HTTP) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
         return {
