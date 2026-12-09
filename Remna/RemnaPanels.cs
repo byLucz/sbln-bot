@@ -235,15 +235,23 @@ public static class RemnaPanelBuilder
             ? $"💾 {Utils.Text.Bytes(disk.Used)}/{Utils.Text.Bytes(disk.Total)} ({disk.Used / disk.Total * 100:0}%)"
             : "💾 нет данных";
 
+    private static string AgentSubTag(RemnaAgentHealth data) =>
+        data.Subs is { Count: > 0 } ? $" [{string.Join(", ", data.Subs)}]"
+        : data.Music ? "m"
+        : "";
+
+    private static bool RemnaSubEnabled(RemnaAgentHealth data) =>
+        data.Subs is not { Count: > 0 } || data.Subs.Contains("remna", StringComparer.OrdinalIgnoreCase);
+
     private static string AgentLine(RemnaNodeRef item, RemnaResult<RemnaAgentHealth> health, long ms)
         => health.Ok
-            ? $"✅ {item.Node.DisplayName}: v{health.Data.Version}{(health.Data.Music ? "m" : "")}, {ms} мс, {Disk(health.Data.Disk)}"
-            : $"{(health.Error.StartsWith("неверный") ? "⚠️" : "❌")} {item.Node.DisplayName}: {health.Error}";
+            ? $"✅ {item.Node.DisplayName}: v{health.Data.Version}{AgentSubTag(health.Data)}, {ms} мс, {Disk(health.Data.Disk)}"
+            : $"{(health.Error.StartsWith("неверный") || health.Error.Contains("подпись", StringComparison.OrdinalIgnoreCase) ? "⚠️" : "❌")} {item.Node.DisplayName}: {health.Error}";
 
     public static async Task<(Embed Embed, List<RemnaNodeRef> Nodes)> BuildAgentsAsync(RemnaService remna)
     {
         if (!RemnaService.AgentConfigured)
-            return (await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, "не задан Remna:AgentToken"), []);
+            return (await EmbedHandler.CreateErrorEmbed(RemnaWatchService.AgentName, "не задан Ragent:Token"), []);
 
         var nodes = (await remna.AllNodesAsync()).Refs().Where(n => n.Node.IsConnected && !n.Node.IsDisabled).ToList();
         var agents = await Task.WhenAll(nodes.Select(async n =>
@@ -275,15 +283,16 @@ public static class RemnaPanelBuilder
                     .ToList()), row: 0);
 
         builder.WithButton("Обновить", "remna_agents_refresh", ButtonStyle.Primary, row: 1);
+        builder.WithButton("🛡️ ТСПУ", "remna_tspu", ButtonStyle.Secondary, row: 1);
     };
 
     public static (Embed Embed, MessageComponent Components) BuildAgentCard(RemnaServer server, RemnaNode node, RemnaResult<RemnaAgentHealth> health, bool owner)
     {
         var id = $"{server.Index}:{node.Uuid}";
-        var lines = new List<string> { $"`{node.Address}:{Global.Vars.Cfg.remnaAgentPort}`" };
+        var lines = new List<string> { $"`{node.Address}:{Global.Vars.Cfg.ragentPort}`" };
         if (health.Ok)
         {
-            lines.Add($"✅ v{health.Data.Version}{(health.Data.Music ? "m" : "")}, доменов для скана: {health.Data.Domains}");
+            lines.Add($"✅ v{health.Data.Version}{AgentSubTag(health.Data)}, доменов для скана: {health.Data.Domains}");
             lines.Add(Disk(health.Data.Disk));
             if (health.Data.Clean is { Ok: true, At: > 0 } clean)
                 lines.Add($"🧹 очистка {Utils.Time.FormatAge(DateTimeOffset.UtcNow - DateTimeOffset.FromUnixTimeSeconds(clean.At))} назад, освобождено {Utils.Text.Bytes(clean.Freed)}");
@@ -292,8 +301,10 @@ public static class RemnaPanelBuilder
             lines.Add($"❌ {health.Error}");
         lines.Add(node.Snis is { Count: > 0 } snis ? $"🎭 SNI: {string.Join(", ", snis.Take(3))}" : "🎭 SNI: нет");
 
+        var sniDisabled = !health.Ok || !RemnaSubEnabled(health.Data);
         var buttons = new ComponentBuilder()
-            .WithButton("🔎 Проверить SNI", $"remna_ag:sni:{id}", ButtonStyle.Primary, disabled: !health.Ok);
+            .WithButton("🔎 Проверить SNI", $"remna_ag:sni:{id}", ButtonStyle.Primary, disabled: sniDisabled)
+            .WithButton("🛡️ ТСПУ", $"remna_ag:tspu:{id}", ButtonStyle.Secondary, disabled: sniDisabled);
         if (owner)
             buttons.WithButton("🧹 Очистить диск", $"remna_ag:clean:{id}", ButtonStyle.Danger, disabled: !health.Ok);
         buttons.WithButton("Обновить", $"remna_ag:show:{id}", ButtonStyle.Secondary);
@@ -380,4 +391,192 @@ public static class RemnaPanelBuilder
             }),
             buttons.Build());
     }
+
+    public static Embed BuildTspuAllEmbed(RemnaService remna, List<RemnaNodeTspuScan> results)
+    {
+        var verdicts = results.Select(WorstVerdict).ToList();
+        var blockedCount = verdicts.Count(v => v == "blocked");
+        var warnCount = verdicts.Count(v => v == "warning");
+        var errorCount = verdicts.Count(v => v == "error");
+        var cleanCount = verdicts.Count(v => v == "clean");
+
+        var lines = new List<string>
+        {
+            $"Проверено нод: {results.Count} (🔴 {blockedCount}, ⚠️ {warnCount}, 🟢 {cleanCount}{(errorCount > 0 ? $", ❌ {errorCount}" : "")})",
+            ""
+        };
+
+        foreach (var scan in results)
+        {
+            var title = $"{scan.Node.Node.DisplayName}{(remna.Multi ? $" / {scan.Node.Server.Name}" : "")}";
+            if (!scan.Result.Ok || scan.Result.Data?.Main is null)
+            {
+                lines.Add($"❌ **{title}** (`{scan.Node.Node.Address}`) - {scan.Result.Error ?? "ошибка"}");
+                continue;
+            }
+
+            var data = scan.Result.Data;
+            var icon = VerdictIcon(WorstVerdict(scan));
+            var summary = data.Main.Ok ? (data.Main.Summary ?? "чисто") : (data.Main.Error ?? "ошибка");
+
+            var badSnis = (data.Snis ?? [])
+                .Where(s => s.Verdict is "blocked" or "warning")
+                .Select(s => $"SNI `{s.Target}`: {s.Summary}")
+                .ToList();
+
+            var extra = badSnis.Count > 0 ? $"; {string.Join("; ", badSnis)}" : "";
+            lines.Add($"{icon} **{title}** (`{scan.Node.Node.Address}`) - {summary}{extra}");
+        }
+
+        if (results.Count == 0)
+            lines.Add("активных нод для проверки нет");
+
+        return EmbedHandler.Build(new EmbedSpec
+        {
+            AuthorName = "🛡️ Проверка ТСПУ (Cheburcheck via R-AGENT)",
+            Description = Utils.Text.FitUnicode(string.Join("\n", lines), 3900),
+            Color = blockedCount > 0 ? Color.Red : (warnCount > 0 || errorCount > 0) ? Color.Orange : Color.Green,
+            Footer = EmbedHandler.LoisFooter
+        });
+    }
+
+    public static Embed BuildTspuTargetEmbed(string title, RemnaTspuResponse response)
+    {
+        var main = response?.Main;
+        if (main is null || !main.Ok || main.Data is null)
+        {
+            return EmbedHandler.Build(new EmbedSpec
+            {
+                AuthorName = $"🛡️ ТСПУ: {title}",
+                Description = $"❌ не удалось проверить `{main?.Target ?? title}`: {main?.Error ?? "пустой ответ"}",
+                Color = Color.Red,
+                Footer = EmbedHandler.LoisFooter
+            });
+        }
+
+        var data = main.Data;
+        var pageUrl = string.IsNullOrWhiteSpace(main.Url)
+            ? $"https://cheburcheck.ru/?target={Uri.EscapeDataString(main.Target ?? title)}"
+            : main.Url;
+
+        var lines = new List<string>
+        {
+            $"Статус: {VerdictLabel(main.Verdict)} ([cheburcheck.ru]({pageUrl}))",
+            $"Цель: `{data.Target ?? main.Target}` ({data.TargetType ?? "?"})"
+        };
+
+        if (!string.IsNullOrWhiteSpace(data.RknDomain))
+            lines.Add($"РКН домен: `{data.RknDomain}`");
+
+        if (data.BlockedSubnets is { Count: > 0 })
+            lines.Add($"Заблокированные подсети: {string.Join(", ", data.BlockedSubnets.Select(s => $"`{s}`"))}");
+
+        if (data.CdnProviders is { Count: > 0 })
+        {
+            var cdns = data.CdnProviders.Select(kv =>
+                $"{kv.Key} ({string.Join(", ", (kv.Value ?? []).Select(e => e.Cidr).Where(c => !string.IsNullOrWhiteSpace(c)).Take(2))})");
+            lines.Add($"CDN/сети риска: {string.Join(", ", cdns)}");
+        }
+
+        var netParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(data.Geo?.Asn))
+            netParts.Add(data.Geo.Asn);
+        if (!string.IsNullOrWhiteSpace(data.Geo?.Organisation))
+            netParts.Add(data.Geo.Organisation);
+        if (!string.IsNullOrWhiteSpace(data.Geo?.Location) && data.Geo.Location != "-")
+            netParts.Add(data.Geo.Location);
+        if (netParts.Count > 0)
+            lines.Add($"Сеть: {string.Join(", ", netParts)}");
+
+        if (data.Ips is { Count: > 0 } && (data.Ips.Count > 1 || !string.Equals(data.Ips[0], data.Target, StringComparison.OrdinalIgnoreCase)))
+            lines.Add($"IP: {string.Join(", ", data.Ips.Take(5).Select(ip => $"`{ip}`"))}{(data.Ips.Count > 5 ? $" +{data.Ips.Count - 5}" : "")}");
+
+        if (data.ReverseLookup is { Count: > 0 })
+            lines.Add($"rDNS: `{string.Join("`, `", data.ReverseLookup.Take(3))}`");
+
+        var complaints = data.Complaints ?? [];
+        var total14 = complaints.Sum(c => Math.Max(0, c.Count));
+        var recent3 = complaints.OrderByDescending(c => c.Date, StringComparer.Ordinal).Take(3).Sum(c => Math.Max(0, c.Count));
+        lines.Add($"Жалобы: `{total14}` за 14 дн. (`{recent3}` за 3 дн.)");
+
+        if (main.Probe is { } probe)
+        {
+            if (!string.IsNullOrWhiteSpace(probe.Error))
+            {
+                lines.Add($"Живые зонды: ⚠️ {probe.Error}");
+            }
+            else if (probe.Total > 0)
+            {
+                lines.Add($"Живые зонды: OK `{probe.Ok}/{probe.Total}`, ТСПУ `{probe.TspuBlocked}`, блок `{probe.Blocked}`, неясно `{probe.Uncertain}`");
+                if (probe.Highlights is { Count: > 0 })
+                    lines.Add(string.Join(", ", probe.Highlights));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(response.Host) || !string.IsNullOrWhiteSpace(response.Version))
+            lines.Add($"Узел: `{response.Host ?? "?"}`, {RemnaWatchService.AgentName} v{response.Version ?? "?"}");
+
+        var fields = new List<EmbedFieldSpec>();
+        if (response.Snis is { Count: > 0 })
+        {
+            var sniLines = response.Snis.Select(s => $"{VerdictIcon(s.Verdict)} `{s.Target}` - {s.Summary ?? s.Error ?? "?"}");
+            fields.Add(new EmbedFieldSpec("🎭 SNI ноды", string.Join("\n", sniLines), false));
+        }
+
+        var hasSniIssue = response.Snis?.Any(s => s.Verdict == "blocked") == true;
+        var hasSniWarn = response.Snis?.Any(s => s.Verdict is "warning" or "error") == true;
+
+        var color = main.Verdict == "blocked" || hasSniIssue ? Color.Red
+            : main.Verdict == "warning" || hasSniWarn ? Color.Orange
+            : Color.Green;
+
+        return EmbedHandler.Build(new EmbedSpec
+        {
+            AuthorName = $"🛡️ ТСПУ: {title}",
+            Description = Utils.Text.FitUnicode(string.Join("\n", lines), 3900),
+            Color = color,
+            Fields = fields,
+            Footer = EmbedHandler.LoisFooter
+        });
+    }
+
+    private static string WorstVerdict(RemnaNodeTspuScan scan)
+    {
+        if (!scan.Result.Ok || scan.Result.Data?.Main is null)
+            return "error";
+
+        var main = scan.Result.Data.Main;
+        if (!main.Ok)
+            return "error";
+
+        var worst = main.Verdict ?? "clean";
+        if (worst == "blocked")
+            return "blocked";
+
+        foreach (var sni in scan.Result.Data.Snis ?? [])
+        {
+            if (sni.Verdict == "blocked")
+                return "blocked";
+            if (sni.Verdict == "warning" && worst is "clean" or "error")
+                worst = "warning";
+        }
+
+        return worst;
+    }
+
+    private static string VerdictIcon(string verdict) => verdict switch
+    {
+        "blocked" => "🔴",
+        "warning" => "⚠️",
+        "clean" => "🟢",
+        _ => "❌"
+    };
+
+    private static string VerdictLabel(string verdict) => verdict switch
+    {
+        "blocked" => "🔴 Заблокирован (ТСПУ/РКН)",
+        "warning" => "⚠️ Есть риски (CDN или жалобы)",
+        "clean" => "🟢 Чисто",
+        _ => "❌ Ошибка"
+    };
 }

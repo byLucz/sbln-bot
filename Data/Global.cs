@@ -78,14 +78,20 @@ namespace sblngavnav6.Data
                 public static readonly string remnaAlertTelegramChat = Str("Remna:AlertTelegramChat");
                 public static readonly int remnaAlertTelegramTopic = Int("Remna:AlertTelegramTopic", 0);
                 public static readonly int remnaWatchSeconds = Int("Remna:WatchSeconds", 60);
-                public static readonly int remnaAgentPort = Int("Remna:AgentPort", 8687);
-                public static readonly string remnaAgentToken = Str("Remna:AgentToken");
+
+                public static readonly string ragentToken = Str("Ragent:Token", Str("Remna:AgentToken"));
+                public static readonly int ragentPort = Int("Ragent:Port", Int("Remna:AgentPort", 8687));
+                public static readonly string ragentYtHost = Str("Ragent:YtHost", Str("Lava:YtAgent"));
+                public static readonly int ragentYtPort = Int("Ragent:YtPort", Int("Lava:YtAgentPort", 8688));
+
+                public static readonly int remnaAgentPort = ragentPort;
+                public static readonly string remnaAgentToken = ragentToken;
 
                 public static readonly string lavaHost = Str("Lava:LavaHost", "127.0.0.1");
                 public static readonly string lavaPass = Str("Lava:LavaPass", "youshallnotpass");
                 public static readonly int lavaPort = Int("Lava:LavaPort", 2333);
-                public static readonly string lavaYtAgent = Str("Lava:YtAgent");
-                public static readonly int lavaYtAgentPort = Int("Lava:YtAgentPort", 8688);
+                public static readonly string lavaYtAgent = ragentYtHost;
+                public static readonly int lavaYtAgentPort = ragentYtPort;
                 public static readonly string lavaAudioPath =
                     Environment.GetEnvironmentVariable("SBLN_AUDIO_DIR_LAVA") ?? Str("Lava:AudioPath");
 

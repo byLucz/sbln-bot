@@ -9,6 +9,7 @@ using sblngavnav6.Common;
 using sblngavnav6.Data;
 using sblngavnav6.GVR;
 using sblngavnav6.PPM;
+using sblngavnav6.Ragent;
 using sblngavnav6.Remna;
 using sblngavnav6.Services;
 using sblngavnav6.Services.Twitch;
@@ -74,6 +75,7 @@ namespace sblngavnav6.Core
                 .AddSingleton<PpmService>()
                 .AddSingleton<GVRSettingsStore>()
                 .AddSingleton<BugReportService>()
+                .AddSingleton<RagentClient>()
                 .AddSingleton<ITelegramHelpSource, TelegramHelpSource>()
                 .AddTelegramExtensions()
                 .AddFrontier(o =>

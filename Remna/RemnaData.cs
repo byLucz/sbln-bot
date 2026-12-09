@@ -15,6 +15,7 @@ namespace sblngavnav6.Remna;
 [JsonSerializable(typeof(RemnaScan))]
 [JsonSerializable(typeof(RemnaAgentHealth))]
 [JsonSerializable(typeof(RemnaAgentClean))]
+[JsonSerializable(typeof(RemnaTspuResponse))]
 internal partial class RemnaJsonContext : JsonSerializerContext { }
 
 public sealed record RemnaServer(int Index, string Name, string Url, string Token);
@@ -203,6 +204,8 @@ public sealed class RemnaAgentHealth
     public RemnaAgentDisk Disk { get; set; }
     public RemnaAgentClean Clean { get; set; }
     public bool Music { get; set; }
+    public bool Remna { get; set; }
+    public List<string> Subs { get; set; }
 }
 
 public sealed class RemnaAgentDisk
@@ -335,3 +338,85 @@ public sealed class RemnaCertWarning
     public DateTimeOffset NotAfter { get; set; }
     public int Days { get; set; }
 }
+
+public sealed class CheburCheckData
+{
+    public string Id { get; set; }
+    public string Target { get; set; }
+    [JsonPropertyName("target_type")]
+    public string TargetType { get; set; }
+    public bool Blocked { get; set; }
+    [JsonPropertyName("rkn_domain")]
+    public string RknDomain { get; set; }
+    public List<string> Ips { get; set; }
+    [JsonPropertyName("blocked_subnets")]
+    public List<string> BlockedSubnets { get; set; }
+    [JsonPropertyName("cdn_providers")]
+    public Dictionary<string, List<CheburCdnEntry>> CdnProviders { get; set; }
+    public CheburGeo Geo { get; set; }
+    [JsonPropertyName("reverse_lookup")]
+    public List<string> ReverseLookup { get; set; }
+    public List<CheburComplaint> Complaints { get; set; }
+}
+
+public sealed class CheburCdnEntry
+{
+    public string Provider { get; set; }
+    public string Cidr { get; set; }
+    public string Region { get; set; }
+}
+
+public sealed class CheburGeo
+{
+    public string Asn { get; set; }
+    [JsonPropertyName("country_code")]
+    public string CountryCode { get; set; }
+    public string Organisation { get; set; }
+    public string Location { get; set; }
+}
+
+public sealed class CheburComplaint
+{
+    public string Date { get; set; }
+    public int Count { get; set; }
+}
+
+public sealed class RemnaTspuResponse
+{
+    public string Version { get; set; }
+    public string Host { get; set; }
+    [JsonPropertyName("probe_configured")]
+    public bool ProbeConfigured { get; set; }
+    public RemnaTspuItem Main { get; set; }
+    public List<RemnaTspuItem> Snis { get; set; }
+}
+
+public sealed class RemnaTspuItem
+{
+    public string Target { get; set; }
+    public bool Ok { get; set; }
+    public string Verdict { get; set; }
+    public string Summary { get; set; }
+    public string Url { get; set; }
+    [JsonPropertyName("probe_configured")]
+    public bool ProbeConfigured { get; set; }
+    public string Error { get; set; }
+    public CheburCheckData Data { get; set; }
+    public RemnaTspuProbe Probe { get; set; }
+}
+
+public sealed class RemnaTspuProbe
+{
+    public int Total { get; set; }
+    public int Ok { get; set; }
+    [JsonPropertyName("tspu_blocked")]
+    public int TspuBlocked { get; set; }
+    public int Blocked { get; set; }
+    public int Uncertain { get; set; }
+    public List<string> Highlights { get; set; }
+    public string Error { get; set; }
+}
+
+public sealed record RemnaNodeTspuScan(
+    RemnaNodeRef Node,
+    RemnaResult<RemnaTspuResponse> Result);

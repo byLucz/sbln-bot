@@ -36,18 +36,20 @@
     ],
     "AlertTelegramChat": "",
     "AlertTelegramTopic": "0",
-    "WatchSeconds": "60",
-    "AgentPort": "8687",
-    "AgentToken": ""
+    "WatchSeconds": "60"
+  },
+  "Ragent": {
+    "Token": "",
+    "Port": "8687",
+    "YtHost": "",
+    "YtPort": "8688"
   },
   "Lava": {
     "Database": "sbln_audio_proto",
     "LavaHost": "host.docker.internal",
     "LavaPort": "2333",
     "LavaPass": "youshallnotpass",
-    "AudioPath": "",
-    "YtAgent": "",
-    "YtAgentPort": "8688"
+    "AudioPath": ""
   },
   "Spotify": {
     "ClientId": "",

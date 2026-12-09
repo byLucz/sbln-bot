@@ -8,7 +8,7 @@ namespace sblngavnav6.Remna;
 public sealed class RemnaWatchService
 {
     public const string Name = "R-WATCHER";
-    public const string AgentName = "R-WATCHER agent";
+    public const string AgentName = "R-AGENT";
     public const int FailThreshold = 2;
     public const string DefaultMaintenance = "плановые работы";
 

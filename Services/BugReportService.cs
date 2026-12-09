@@ -81,7 +81,6 @@ namespace sblngavnav6.Services
         {
             ArgumentNullException.ThrowIfNull(context);
 
-            // Capture logs first so our own [BUGS] confirmation entry does not pollute the context tail.
             var recentLogs = LoggingService.GetRecentLines(25);
             var nowUtc = DateTimeOffset.UtcNow;
 

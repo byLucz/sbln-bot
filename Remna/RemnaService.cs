@@ -1,5 +1,6 @@
 using sblngavnav6.Common;
 using sblngavnav6.Data;
+using sblngavnav6.Ragent;
 using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Text;
@@ -21,6 +22,7 @@ public sealed class RemnaService
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan AgentTimeout = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan AgentTspuTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan AgentHealthTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan AgentCleanTimeout = TimeSpan.FromMinutes(6);
     private static readonly TimeSpan HostsLifetime = TimeSpan.FromMinutes(10);
@@ -28,10 +30,12 @@ public sealed class RemnaService
     private readonly ConcurrentDictionary<string, (DateTimeOffset At, RemnaResult<List<RemnaHost>> Result)> _hosts = new();
 
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly RagentClient _ragent;
 
-    public RemnaService(IHttpClientFactory httpClientFactory)
+    public RemnaService(IHttpClientFactory httpClientFactory, RagentClient ragent)
     {
         _httpClientFactory = httpClientFactory;
+        _ragent = ragent;
     }
 
     public IReadOnlyList<RemnaServer> Servers { get; } = Global.Vars.Cfg.remnaServers
@@ -81,7 +85,7 @@ public sealed class RemnaService
         return result;
     }
 
-    public static bool AgentConfigured => !string.IsNullOrWhiteSpace(Global.Vars.Cfg.remnaAgentToken);
+    public static bool AgentConfigured => !string.IsNullOrWhiteSpace(Global.Vars.Cfg.ragentToken);
 
     public Task<RemnaResult<RemnaScan>> ScanAsync(RemnaNode node, string current, CancellationToken cancellationToken = default)
         => AgentAsync(node, $"/scan?top=10{(string.IsNullOrWhiteSpace(current) ? "" : $"&current={Uri.EscapeDataString(current)}")}",
@@ -93,16 +97,61 @@ public sealed class RemnaService
     public Task<RemnaResult<RemnaAgentHealth>> AgentHealthAsync(RemnaNode node, CancellationToken cancellationToken = default)
         => AgentAsync(node, "/health", AgentHealthTimeout, RemnaJsonContext.Default.RemnaAgentHealth, cancellationToken);
 
+    public Task<RemnaResult<RemnaTspuResponse>> TspuAsync(
+        RemnaNode node,
+        string target,
+        IEnumerable<string> snis = null,
+        CancellationToken cancellationToken = default)
+    {
+        var sniList = (snis ?? [])
+            .Where(s => !string.IsNullOrWhiteSpace(s) && !string.Equals(s, target, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(3)
+            .ToList();
+
+        var route = $"/tspu?target={Uri.EscapeDataString((target ?? string.Empty).Trim())}" +
+                    (sniList.Count > 0 ? $"&snis={Uri.EscapeDataString(string.Join(",", sniList))}" : "");
+
+        return AgentAsync(node, route, AgentTspuTimeout, RemnaJsonContext.Default.RemnaTspuResponse, cancellationToken);
+    }
+
+    public async Task<List<RemnaNodeTspuScan>> TspuAllAsync(
+        IEnumerable<RemnaNodeRef> nodes,
+        CancellationToken cancellationToken = default)
+    {
+        var list = nodes.ToList();
+        if (list.Count == 0)
+            return [];
+
+        using var gate = new SemaphoreSlim(4);
+        var scans = await Task.WhenAll(list.Select(async item =>
+        {
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var res = await TspuAsync(item.Node, item.Node.Address, item.Node.Snis.Take(1), cancellationToken).ConfigureAwait(false);
+                return new RemnaNodeTspuScan(item, res);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        })).ConfigureAwait(false);
+
+        return scans.ToList();
+    }
+
     private async Task<RemnaResult<T>> AgentAsync<T>(RemnaNode node, string route, TimeSpan timeout, JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken)
     {
         if (!AgentConfigured)
-            return RemnaResult<T>.Fail("не задан Remna:AgentToken");
+            return RemnaResult<T>.Fail("не задан Ragent:Token");
 
-        var baseUri = new UriBuilder("http", node.Address, Global.Vars.Cfg.remnaAgentPort).Uri;
-        var response = await Utils.Web.SendAsync(
-            _httpClientFactory, "RemnaAgent", baseUri.ToString(),
-            HttpMethod.Get, route, timeout,
-            request => Utils.Web.SignAgent(request, baseUri, route, Global.Vars.Cfg.remnaAgentToken),
+        var response = await _ragent.GetAsync(
+            node.Address,
+            Global.Vars.Cfg.ragentPort,
+            route,
+            Global.Vars.Cfg.ragentToken,
+            timeout,
             cancellationToken);
 
         if (!response.Ok)
