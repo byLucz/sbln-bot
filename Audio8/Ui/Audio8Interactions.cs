@@ -413,7 +413,11 @@ namespace sblngavnav6.Audio8
                 return;
 
             if (!player.SilentMode)
+            {
+                player.RecordSessionTrackStart(args.Track);
+                player.MarkPlayedInSession(args.Track);
                 _ = _service.SyncVoiceStatusAsync(player, args.Track);
+            }
 
             var kind = player.ClassifyAnnouncement(args.Track);
             if (kind is Audio8Announcement.None)
@@ -464,6 +468,7 @@ namespace sblngavnav6.Audio8
 
                     player.NowPlayingMessage = created;
                     player.NowPlayingTrack = args.Track;
+                    player.TouchState();
                     _ = ClearControlsAsync(previous);
                 }).ConfigureAwait(false);
             }
@@ -633,6 +638,7 @@ namespace sblngavnav6.Audio8
                     else
                         await player.Queue.InsertAsync(0, new TrackQueueItem(new TrackReference(reserved))).ConfigureAwait(false);
 
+                    player.TouchState();
                     return true;
                 }).ConfigureAwait(false);
 
@@ -1193,6 +1199,7 @@ namespace sblngavnav6.Audio8
                 }
 
                 await player.Queue.InsertAsync(0, new TrackQueueItem(new TrackReference(picked))).ConfigureAwait(false);
+                player.TouchState();
                 return true;
             });
 

@@ -173,6 +173,7 @@ namespace sblngavnav6.Audio8
                 player.SilentMode = true;
                 player.RepeatMode = TrackRepeatMode.None;
                 await player.Queue.ClearAsync(cancellationToken).ConfigureAwait(false);
+                player.TouchState();
 
                 if (filterPreset != Filters.None)
                 {
@@ -248,6 +249,7 @@ namespace sblngavnav6.Audio8
                     await player.Queue.AddRangeAsync(snapshot.Queue).ConfigureAwait(false);
 
                 player.RepeatMode = snapshot.RepeatMode;
+                player.TouchState();
 
                 if (snapshot.FilterPreset != Filters.None)
                 {

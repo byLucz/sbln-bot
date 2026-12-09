@@ -490,6 +490,7 @@ namespace sblngavnav6.Audio8
             }
 
             await player.SetVolumeAsync(volume / 100f);
+            player.TouchState();
             await ReplyAsync(embed: await Audio8Embeds.Accent("громкость", $"**Громкость - {volume} 📶**"));
         }
 

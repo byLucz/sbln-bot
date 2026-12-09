@@ -19,6 +19,13 @@ using static sblngavnav6.Audio8.Audio8Constants;
 
 namespace sblngavnav6.Audio8
 {
+    internal enum Audio8RestoreResult
+    {
+        Restored,
+        Skipped,
+        Retry
+    }
+
     public sealed class Audio8Service : IDisposable, IAsyncDisposable
     {
         public static string TrackKey(LavalinkTrack track)
@@ -54,13 +61,19 @@ namespace sblngavnav6.Audio8
 
         private CancellationTokenSource _cleanupCts;
         private Task _cleanupTask = Task.CompletedTask;
+        private readonly Lock _captureCacheLock = new();
+        private (int LiveKey, Audio8State State)? _cachedIdleState;
         private int _disposed;
+        private long _settingsVersion;
+        private long _capturedStateSeq;
         private long _voiceStatusTicket;
         private long _sessionPlays;
         private long _sessionErrors;
         private long _sessionReserveSaves;
         private long _loadCount;
         private long _loadTotalMs;
+
+        internal void MarkStateDirty() => Interlocked.Increment(ref _settingsVersion);
 
         internal void RecordTrackStarted() => Interlocked.Increment(ref _sessionPlays);
 
@@ -108,19 +121,31 @@ namespace sblngavnav6.Audio8
         public string GetSearchPrefix(ulong guildId) =>
             _searchPrefixes.TryGetValue(guildId, out var prefix) ? prefix : Prefixes.YouTube;
 
-        public void SetSearchPrefix(ulong guildId, string prefix) => _searchPrefixes[guildId] = prefix;
+        public void SetSearchPrefix(ulong guildId, string prefix)
+        {
+            _searchPrefixes[guildId] = prefix;
+            MarkStateDirty();
+        }
 
         public bool GetButtonLabels(ulong guildId) =>
             !_buttonLabels.TryGetValue(guildId, out var enabled) || enabled;
 
-        public bool ToggleButtonLabels(ulong guildId) =>
-            _buttonLabels.AddOrUpdate(guildId, false, static (_, current) => !current);
+        public bool ToggleButtonLabels(ulong guildId)
+        {
+            var next = _buttonLabels.AddOrUpdate(guildId, false, static (_, current) => !current);
+            MarkStateDirty();
+            return next;
+        }
 
         public bool GetVoiceStatus(ulong guildId) =>
             !_voiceStatusEnabled.TryGetValue(guildId, out var enabled) || enabled;
 
-        public bool ToggleVoiceStatus(ulong guildId) =>
-            _voiceStatusEnabled.AddOrUpdate(guildId, false, static (_, current) => !current);
+        public bool ToggleVoiceStatus(ulong guildId)
+        {
+            var next = _voiceStatusEnabled.AddOrUpdate(guildId, false, static (_, current) => !current);
+            MarkStateDirty();
+            return next;
+        }
 
         public Task SyncVoiceStatusAsync(Audio8Player player, LavalinkTrack overrideTrack = null)
         {
@@ -256,6 +281,8 @@ namespace sblngavnav6.Audio8
                 if (recent.Count > Limits.RecentPlaylistBuffer)
                     recent.RemoveRange(Limits.RecentPlaylistBuffer, recent.Count - Limits.RecentPlaylistBuffer);
             }
+
+            MarkStateDirty();
         }
 
         public IReadOnlyList<Audio8RecentPlaylist> GetRecentPlaylists(ulong guildId)
@@ -391,7 +418,7 @@ namespace sblngavnav6.Audio8
                     HistoryCapacity = Limits.HistoryCapacity
                 };
 
-                return await _audio.Players
+                var player = await _audio.Players
                     .JoinAsync<Audio8Player, Audio8PlayerOptions>(
                         voiceChannel.GuildId,
                         voiceChannel.Id,
@@ -399,6 +426,8 @@ namespace sblngavnav6.Audio8
                         Options.Create(options),
                         cancellationToken)
                     .ConfigureAwait(false);
+                MarkStateDirty();
+                return player;
             }
             finally
             {
@@ -419,6 +448,7 @@ namespace sblngavnav6.Audio8
             _voluntaryLeaves.TryAdd(player.GuildId, DateTimeOffset.UtcNow);
             _states.DropGuild(player.GuildId);
             _ghostTicks.TryRemove(player.GuildId, out _);
+            MarkStateDirty();
             var panels = player.DetachPanels();
             _ = ClearVoiceStatusAsync(player.GuildId);
             return panels.Length == 0 ? Task.CompletedTask : ClearMessageControlsAsync(CancellationToken.None, panels);
@@ -445,6 +475,7 @@ namespace sblngavnav6.Audio8
                     return;
 
                 await TeardownPlayerCoreAsync(player, CancellationToken.None).ConfigureAwait(false);
+                MarkStateDirty();
             }
             finally
             {
@@ -458,6 +489,7 @@ namespace sblngavnav6.Audio8
             _states.DropGuild(guildId);
             _ghostTicks.TryRemove(guildId, out _);
             await TeardownPlayerCoreAsync(player, CancellationToken.None).ConfigureAwait(false);
+            MarkStateDirty();
         }
 
         public async Task LeaveAsync(
@@ -474,24 +506,32 @@ namespace sblngavnav6.Audio8
                 if (player is null) return;
 
                 (IUserMessage Message, Embed Embed)? finalNowPlaying = null;
-                if (reportSession)
+                IUserMessage[] panels = null;
+
+                using var npTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                npTimeout.CancelAfter(TimeSpan.FromSeconds(3));
+                try
                 {
-                    player.PauseSessionListening();
-                    var session = player.SnapshotSession();
-                    var track = player.CurrentTrack ?? player.NowPlayingTrack;
-                    if (session.Tracks > 0 && player.NowPlayingMessage is { } npMsg && track is not null)
+                    await player.RunNowPlayingAsync(async () =>
                     {
-                        var embed = await Audio8Embeds.NowPlaying(track, player, session).ConfigureAwait(false);
-                        finalNowPlaying = (npMsg, embed);
-                    }
+                        finalNowPlaying = await BuildFinalNowPlayingAsync(player, reportSession).ConfigureAwait(false);
+                        panels = player.DetachPanels();
+                    }, npTimeout.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    if (finalNowPlaying is null)
+                        finalNowPlaying = await BuildFinalNowPlayingAsync(player, reportSession).ConfigureAwait(false);
+                    panels ??= player.DetachPanels();
                 }
 
                 _voluntaryLeaves[guildId] = DateTimeOffset.UtcNow;
                 _states.DropGuild(guildId);
                 _ghostTicks.TryRemove(guildId, out _);
 
-                if (!await TeardownPlayerCoreAsync(player, cancellationToken, finalNowPlaying).ConfigureAwait(false))
+                if (!await TeardownPlayerCoreAsync(player, cancellationToken, finalNowPlaying, panels).ConfigureAwait(false))
                     _voluntaryLeaves.TryRemove(guildId, out _);
+                MarkStateDirty();
             }
             finally
             {
@@ -499,12 +539,34 @@ namespace sblngavnav6.Audio8
             }
         }
 
+        private static async Task<(IUserMessage Message, Embed Embed)?> BuildFinalNowPlayingAsync(Audio8Player player, bool reportSession)
+        {
+            if (!reportSession)
+                return null;
+
+            player.PauseSessionListening();
+            var session = player.SnapshotSession();
+            var track = player.CurrentTrack ?? player.NowPlayingTrack;
+            if (player.NowPlayingMessage is not { } npMsg || track is null)
+                return null;
+
+            if (session.Tracks == 0 && player.CurrentTrack is null)
+                return null;
+
+            if (session.Tracks == 0)
+                session = (1, session.Listened);
+
+            var embed = await Audio8Embeds.NowPlaying(track, player, session).ConfigureAwait(false);
+            return (npMsg, embed);
+        }
+
         private async Task<bool> TeardownPlayerCoreAsync(
             Audio8Player player,
             CancellationToken cancellationToken,
-            (IUserMessage Message, Embed Embed)? finalNowPlaying = null)
+            (IUserMessage Message, Embed Embed)? finalNowPlaying = null,
+            IUserMessage[] preDetachedPanels = null)
         {
-            var panels = player.DetachPanels();
+            var panels = preDetachedPanels ?? player.DetachPanels();
             var ok = true;
 
             try
@@ -521,10 +583,15 @@ namespace sblngavnav6.Audio8
 
             if (finalNowPlaying is { } final)
             {
-                try { await ModifyAsync(final.Message, embed: final.Embed, clearControls: true).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is HttpException or TimeoutException or OperationCanceledException) { }
-
-                panels = panels.Where(msg => msg.Id != final.Message.Id).ToArray();
+                try
+                {
+                    await ModifyAsync(final.Message, embed: final.Embed, clearControls: true).ConfigureAwait(false);
+                    panels = panels.Where(msg => msg.Id != final.Message.Id).ToArray();
+                }
+                catch (Exception ex) when (ex is HttpException or TimeoutException or OperationCanceledException)
+                {
+                    await LoggingService.LogWarningAsync(LogSource, $"Не смог обновить итог сессии {final.Message.Id}: {ex.Message}").ConfigureAwait(false);
+                }
             }
 
             await ClearMessageControlsAsync(cancellationToken, panels).ConfigureAwait(false);
@@ -938,6 +1005,7 @@ namespace sblngavnav6.Audio8
                 try
                 {
                     await player.PlayAsync(previous, enqueue: false, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    player.TouchState();
                     return previous.Track;
                 }
                 catch
@@ -945,6 +1013,7 @@ namespace sblngavnav6.Audio8
                     if (current is not null && player.Queue.Count > 0)
                         await player.Queue.RemoveAtAsync(0, CancellationToken.None).ConfigureAwait(false);
                     await player.Queue.History.AddAsync(previous, CancellationToken.None).ConfigureAwait(false);
+                    player.TouchState();
                     throw;
                 }
             }, cancellationToken);
@@ -962,6 +1031,7 @@ namespace sblngavnav6.Audio8
                 await player.Filters.CommitAsync(cancellationToken).ConfigureAwait(false);
 
                 player.FilterPreset = resolved;
+                player.TouchState();
                 return resolved;
             }, cancellationToken);
         }
@@ -1003,6 +1073,8 @@ namespace sblngavnav6.Audio8
 
                     for (var i = 0; i < matched.Count; i++)
                         await player.Queue.InsertAsync(i, matched[i].Item, CancellationToken.None).ConfigureAwait(false);
+
+                    player.TouchState();
                 }
 
                 return matched.Select(m => m.Item.Track).ToArray();
@@ -1018,6 +1090,7 @@ namespace sblngavnav6.Audio8
 
                 await player.Queue.ShuffleAsync(cancellationToken).ConfigureAwait(false);
                 await SpreadSameAuthorsAsync(player).ConfigureAwait(false);
+                player.TouchState();
 
                 return player.Queue.Count;
             }, cancellationToken);
@@ -1135,6 +1208,7 @@ namespace sblngavnav6.Audio8
 
                 await player.Filters.CommitAsync(cancellationToken).ConfigureAwait(false);
                 player.BassBoostLevel = level;
+                player.TouchState();
             }, cancellationToken);
         }
 
@@ -1303,6 +1377,8 @@ namespace sblngavnav6.Audio8
 
                     for (var i = 0; i < selected.Length; i++)
                         await player.Queue.InsertAsync(i, selected[i].Item, CancellationToken.None).ConfigureAwait(false);
+
+                    player.TouchState();
                 }
 
                 if (playNow)
@@ -1519,11 +1595,114 @@ namespace sblngavnav6.Audio8
                 _persistence.LastSavedGuilds);
         }
 
-        internal async Task<Audio8State> CaptureStateAsync(CancellationToken cancellationToken = default) => new()
+        internal Task<Audio8State> CaptureStateAsync(CancellationToken cancellationToken = default) =>
+            CaptureStateAsync(cancellationToken, force: false);
+
+        internal async Task<Audio8State> CaptureStateAsync(CancellationToken cancellationToken, bool force)
         {
-            Guilds = CaptureGuildSettings(),
-            Players = await CaptureSnapshotsAsync(cancellationToken).ConfigureAwait(false)
-        };
+            if (!force && TryGetCachedIdleState(out var cached))
+                return cached;
+
+            var anyPlaying = HasAnyPlayingPlayer();
+            var state = new Audio8State
+            {
+                Guilds = CaptureGuildSettings(),
+                Players = await CaptureSnapshotsAsync(cancellationToken).ConfigureAwait(false),
+                StateVersion = Interlocked.Increment(ref _capturedStateSeq)
+            };
+
+            lock (_captureCacheLock)
+            {
+                if (!anyPlaying && !HasAnyPlayingPlayer() && TryComputeIdleKey(out var liveKey, out var stillIdle) && stillIdle)
+                    _cachedIdleState = (liveKey, state);
+                else
+                    _cachedIdleState = null;
+            }
+
+            return state;
+        }
+
+        private bool HasAnyPlayingPlayer()
+        {
+            foreach (var player in _audio.Players.Players.OfType<Audio8Player>())
+            {
+                if (player.VoiceChannelId == 0 || player.State is PlayerState.Destroyed || player.SilentMode)
+                    continue;
+
+                if (!player.IsPaused && player.State is not PlayerState.Paused && player.CurrentTrack is not null)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private bool TryGetCachedIdleState(out Audio8State cachedState)
+        {
+            if (!TryComputeIdleKey(out var liveKey, out var allIdle) || !allIdle)
+            {
+                cachedState = null;
+                return false;
+            }
+
+            lock (_captureCacheLock)
+            {
+                if (_cachedIdleState is { } cached && cached.LiveKey == liveKey)
+                {
+                    cachedState = cached.State;
+                    return true;
+                }
+            }
+
+            cachedState = null;
+            return false;
+        }
+
+        private bool TryComputeIdleKey(out int liveKey, out bool allIdle)
+        {
+            var playersXor = 0;
+            var playersSum = 0;
+            var playerCount = 0;
+
+            foreach (var player in _audio.Players.Players.OfType<Audio8Player>())
+            {
+                if (player.VoiceChannelId == 0 || player.State is PlayerState.Destroyed)
+                    continue;
+
+                var isPaused = player.IsPaused || player.State is PlayerState.Paused;
+                if (!isPaused && player.CurrentTrack is not null)
+                {
+                    liveKey = 0;
+                    allIdle = false;
+                    return false;
+                }
+
+                playerCount++;
+                var h = new HashCode();
+                h.Add(player.GuildId);
+                h.Add(player.VoiceChannelId);
+                h.Add(player.TextChannelId);
+                h.Add(player.CurrentTrack?.Identifier);
+                h.Add(isPaused);
+                h.Add(player.State);
+                h.Add(player.SilentMode);
+                h.Add(player.Queue.Count);
+                h.Add(player.RepeatMode);
+                h.Add(player.AutoplayEnabled);
+                h.Add(player.Volume);
+                h.Add(player.BassBoostLevel);
+                h.Add(player.FilterPreset);
+                h.Add(player.NowPlayingMessage?.Id ?? 0);
+                h.Add(player.StateVersion);
+                h.Add(_states.IsVoteRunning(player.GuildId));
+                var code = h.ToHashCode();
+                playersXor ^= code;
+                playersSum += code;
+            }
+
+            allIdle = true;
+            liveKey = HashCode.Combine(Volatile.Read(ref _settingsVersion), playerCount, playersXor, playersSum);
+            return true;
+        }
 
         internal void RestoreGuildSettings(IReadOnlyList<Audio8GuildSettings> settings)
         {
@@ -1546,6 +1725,8 @@ namespace sblngavnav6.Audio8
                     recent.AddRange(entry.RecentPlaylists.Take(Limits.RecentPlaylistBuffer));
                 }
             }
+
+            MarkStateDirty();
         }
 
         private List<Audio8GuildSettings> CaptureGuildSettings()
@@ -1618,7 +1799,7 @@ namespace sblngavnav6.Audio8
         {
             try
             {
-                await _persistence.SaveAsync(CaptureStateAsync, cancellationToken, force).ConfigureAwait(false);
+                await _persistence.SaveAsync(ct => CaptureStateAsync(ct, force), cancellationToken, force).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -1664,6 +1845,7 @@ namespace sblngavnav6.Audio8
                 player.NowPlayingMessage = created;
                 player.NowPlayingTrack = activeTrack;
                 player.MarkAnnounced(activeTrack);
+                player.TouchState();
                 _ = ClearMessageControlsAsync(previous);
                 sent = true;
             }, cancellationToken).ConfigureAwait(false);
@@ -1754,6 +1936,7 @@ namespace sblngavnav6.Audio8
                                 player.NowPlayingMessage = existing;
                                 player.NowPlayingTrack = activeTrack;
                                 player.MarkAnnounced(activeTrack);
+                                player.TouchState();
                                 revived = true;
                             }
                             catch (Exception ex) when (ex is HttpException or TimeoutException) { }
@@ -1772,11 +1955,11 @@ namespace sblngavnav6.Audio8
             await SendNowPlayingAsync(player, channel, cancellationToken).ConfigureAwait(false);
         }
 
-        internal async Task<bool> RestoreAsync(Audio8GuildSnapshot snapshot, CancellationToken cancellationToken = default)
+        internal async Task<Audio8RestoreResult> RestoreAsync(Audio8GuildSnapshot snapshot, CancellationToken cancellationToken = default)
         {
-            var voiceChannel = await WaitForVoiceChannelAsync(snapshot, cancellationToken).ConfigureAwait(false);
+            var (voiceChannel, guildConnected) = await WaitForVoiceChannelAsync(snapshot, cancellationToken).ConfigureAwait(false);
             if (voiceChannel is null)
-                return false;
+                return guildConnected ? Audio8RestoreResult.Skipped : Audio8RestoreResult.Retry;
 
             var player = await JoinAsync(voiceChannel, snapshot.TextChannelId, cancellationToken).ConfigureAwait(false);
             player.RestoreSessionStats(snapshot.SessionTracks, snapshot.SessionListenedMs);
@@ -1862,6 +2045,7 @@ namespace sblngavnav6.Audio8
                 player.SilentMode = false;
                 if (restoredTrack is not null)
                     player.MarkRestoredSessionTrack(restoredTrack, listening: !snapshot.Paused);
+                player.TouchState();
             }
 
             if (restoredTrack is not null && ResolveTextChannel(player) is { } textChannel)
@@ -1870,10 +2054,12 @@ namespace sblngavnav6.Audio8
             if (restoredTrack is not null)
                 _ = SyncVoiceStatusAsync(player, restoredTrack);
 
-            return true;
+            return Audio8RestoreResult.Restored;
         }
 
-        private async Task<IVoiceChannel> WaitForVoiceChannelAsync(Audio8GuildSnapshot snapshot, CancellationToken cancellationToken)
+        private async Task<(IVoiceChannel Channel, bool GuildConnected)> WaitForVoiceChannelAsync(
+            Audio8GuildSnapshot snapshot,
+            CancellationToken cancellationToken)
         {
             var deadline = DateTimeOffset.UtcNow + Timeouts.GuildWaitTimeout;
 
@@ -1885,13 +2071,13 @@ namespace sblngavnav6.Audio8
                 {
                     if (guild.GetVoiceChannel(snapshot.VoiceChannelId) is { } channel
                         && channel.ConnectedUsers.Any(user => !user.IsBot))
-                        return channel;
+                        return (channel, true);
 
-                    return null;
+                    return (null, true);
                 }
 
                 if (DateTimeOffset.UtcNow >= deadline)
-                    return null;
+                    return (null, false);
 
                 await Task.Delay(Timeouts.GuildWaitStep, cancellationToken).ConfigureAwait(false);
             }
