@@ -13,43 +13,38 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using static sblngavnav6.Common.Utils.Text;
-using Timer = System.Timers.Timer;
 
 namespace sblngavnav6.Core
 {
     public sealed class CommandHandler : IDisposable, IAsyncDisposable
     {
+        private static readonly TimeSpan CollectionTickInterval = TimeSpan.FromMinutes(1);
+
         private readonly DiscordSocketClient _client;
         private static readonly Regex ArgLabelRegex = new(@"[<\[][^>\]]+[>\]]", RegexOptions.Compiled);
         private static string[] _commandNames = [];
 
         private readonly CommandService _commands;
         private readonly IServiceProvider _services;
-        private readonly GVRConfig _govorilka;
+        private readonly GVRSettingsStore _gvrSettings;
         private readonly GVRMessagesHandler _gvrMessages;
         private readonly CancellationTokenSource _stopping = new();
         private readonly ConcurrentDictionary<ulong, MailReplyRoute> _mailReplyRoutes = new();
-        private readonly object _timerLock = new();
-
-        private readonly Timer _timer = new(GVRConfig.DefaultIntervalMs)
-        {
-            AutoReset = true,
-            Enabled = false
-        };
+        private readonly ConcurrentDictionary<ulong, DateTimeOffset> _nextCollections = new();
+        private readonly Lock _timerLock = new();
 
         private Task _timerTask = Task.CompletedTask;
 
         private bool _eventsHooked;
         private bool _timerStarted;
-        private DateTimeOffset? _nextCollection;
         private bool _stopped;
         private bool _disposed;
         private sealed record MailReplyRoute(ulong SenderId, ulong RecipientId, bool IsAnonymous, DateTimeOffset CreatedAt);
 
-        public CommandHandler(IServiceProvider services, GVRConfig govorilka)
+        public CommandHandler(IServiceProvider services, GVRSettingsStore gvrSettings)
         {
             _services = services;
-            _govorilka = govorilka;
+            _gvrSettings = gvrSettings;
 
             _commands = services.GetRequiredService<CommandService>();
             _client = services.GetRequiredService<DiscordSocketClient>();
@@ -58,36 +53,65 @@ namespace sblngavnav6.Core
             HookEvents();
         }
 
-        public void UpdateTimerInterval(double amount)
+        public void SyncAllSchedules()
         {
-            if (amount <= 0)
-                throw new ArgumentOutOfRangeException(nameof(amount), "Интервал должен быть больше 0");
+            var now = DateTimeOffset.UtcNow;
+            var active = new HashSet<ulong>();
 
+            foreach (var cfg in _gvrSettings.GetAll())
+            {
+                if (!IsCollectable(cfg))
+                    continue;
+
+                active.Add(cfg.GuildId);
+                var intervalMs = GVRConfig.ClampIntervalMs(cfg.IntervalMs);
+                _nextCollections.TryAdd(cfg.GuildId, now.AddMilliseconds(intervalMs));
+            }
+
+            foreach (var guildId in _nextCollections.Keys.ToArray())
+            {
+                if (!active.Contains(guildId))
+                    _nextCollections.TryRemove(guildId, out _);
+            }
+        }
+
+        public void RescheduleGuild(ulong guildId, GVRConfig cfg)
+        {
+            if (cfg is null || !IsCollectable(cfg))
+            {
+                _nextCollections.TryRemove(guildId, out _);
+                return;
+            }
+
+            var intervalMs = GVRConfig.ClampIntervalMs(cfg.IntervalMs);
+            _nextCollections[guildId] = DateTimeOffset.UtcNow.AddMilliseconds(intervalMs);
+        }
+
+        public DateTimeOffset? GetNextCollection(ulong? guildId = null)
+        {
             lock (_timerLock)
             {
-                if (_disposed) return;
-                _timer.Interval = amount;
-                if (_timerStarted && !_stopped)
-                    _nextCollection = DateTimeOffset.UtcNow.AddMilliseconds(amount);
+                if (_stopped || !Global.Vars.Cfg.gvrEnabled)
+                    return null;
             }
+
+            if (guildId is { } gid)
+                return _nextCollections.TryGetValue(gid, out var exact) ? exact : null;
+
+            DateTimeOffset? earliest = null;
+            foreach (var at in _nextCollections.Values)
+            {
+                if (earliest is null || at < earliest.Value)
+                    earliest = at;
+            }
+
+            return earliest;
         }
 
-        public DateTimeOffset? NextCollection
-        {
-            get
-            {
-                lock (_timerLock)
-                    return _stopped ? null : _nextCollection;
-            }
-        }
+        public DateTimeOffset? NextCollection => GetNextCollection(null);
 
-        public double GetTimerInterval()
-        {
-            lock (_timerLock)
-            {
-                return _disposed ? GVRConfig.DefaultIntervalMs : _timer.Interval;
-            }
-        }
+        private static bool IsCollectable(GVRConfig cfg) =>
+            cfg.GuildId != 0 && cfg.Enabled && cfg.SourceChannelId != 0 && cfg.Collection > 0 && cfg.IntervalMs > 0;
 
         public void RegisterMailReplyRoute(ulong sentMessageId, ulong senderId, ulong recipientId, bool isAnonymous)
         {
@@ -128,7 +152,6 @@ namespace sblngavnav6.Core
             _commands.Log += LogAsync;
             _client.MessageReceived += HandleMessageAsync;
             _client.Ready += OnClientReadyAsync;
-            _timer.Elapsed += OnTimedEvent;
 
             _eventsHooked = true;
         }
@@ -142,7 +165,6 @@ namespace sblngavnav6.Core
             _commands.Log -= LogAsync;
             _client.MessageReceived -= HandleMessageAsync;
             _client.Ready -= OnClientReadyAsync;
-            _timer.Elapsed -= OnTimedEvent;
 
             _eventsHooked = false;
         }
@@ -173,7 +195,7 @@ namespace sblngavnav6.Core
                 return Task.CompletedTask;
             }
 
-            if (Global.Vars.Cfg.gvrEnabled && DevGuildGate.IsDevGuild(context.Guild))
+            if (Global.Vars.Cfg.gvrEnabled && context.Guild is not null && _gvrSettings.IsEnabled(context.Guild.Id))
                 _ = Task.Run(() => TrySendGeneratedAsync(context));
 
             return Task.CompletedTask;
@@ -517,44 +539,71 @@ namespace sblngavnav6.Core
             {
                 if (_timerStarted || _stopped) return;
                 _timerStarted = true;
-                _timer.Start();
-                _nextCollection = DateTimeOffset.UtcNow.AddMilliseconds(_timer.Interval);
+                SyncAllSchedules();
+                _timerTask = CollectionLoopAsync(_stopping.Token);
             }
 
-            await LoggingService.LogInformationAsync("GOVOR", "Таймер сбора сообщений запущен");
+            await LoggingService.LogInformationAsync("GOVOR", "Единый планировщик сбора GVR запущен");
         }
 
-
-        private void OnTimedEvent(object? sender, System.Timers.ElapsedEventArgs e)
+        private async Task CollectionLoopAsync(CancellationToken cancellationToken)
         {
-            lock (_timerLock)
-            {
-                _nextCollection = DateTimeOffset.UtcNow.AddMilliseconds(_timer.Interval);
-                if (_stopped || !_timerTask.IsCompleted) return;
-                _timerTask = Task.Run(() => ProcessTimedEventAsync(_stopping.Token));
-            }
-        }
+            using var timer = new PeriodicTimer(CollectionTickInterval);
 
-        private async Task ProcessTimedEventAsync(CancellationToken cancellationToken)
-        {
             try
             {
-                var channel = _client.GetChannel(Global.Vars.Cfg.messageSourceChannelId) as IMessageChannel;
-                if (channel == null)
-                {
-                    await LoggingService.LogInformationAsync("GOVOR", $"Не удалось получить канал с ID {Global.Vars.Cfg.messageSourceChannelId}");
-                    return;
-                }
-
-                var (added, images, scanned, removed, total) = await _gvrMessages.CollectAsync(channel, (int)_govorilka.Collection, cancellationToken);
-
-                await LoggingService.LogInformationAsync("GOVOR",
-                    $"Сбор: просмотрено {scanned}, новых {added}, картинок {images}, вычищено {removed}, всего в базе {total}");
+                while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+                    await ProcessCollectionTickAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-            catch (Exception ex)
+        }
+
+        private async Task ProcessCollectionTickAsync(CancellationToken cancellationToken)
+        {
+            var now = DateTimeOffset.UtcNow;
+
+            foreach (var cfg in _gvrSettings.GetAll())
             {
-                await LoggingService.LogCriticalAsync("GOVOR", "Произошла ошибка в обработке таймера", ex);
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (!IsCollectable(cfg))
+                {
+                    _nextCollections.TryRemove(cfg.GuildId, out _);
+                    continue;
+                }
+
+                var intervalMs = GVRConfig.ClampIntervalMs(cfg.IntervalMs);
+                var nextAt = _nextCollections.GetOrAdd(cfg.GuildId, _ => now.AddMilliseconds(intervalMs));
+                if (now < nextAt)
+                    continue;
+
+                _nextCollections[cfg.GuildId] = now.AddMilliseconds(intervalMs);
+
+                try
+                {
+                    if (_client.GetChannel(cfg.SourceChannelId) is not IMessageChannel channel
+                        || (channel as IGuildChannel)?.GuildId != cfg.GuildId)
+                    {
+                        await LoggingService.LogWarningAsync("GOVOR", $"Канал автосбора {cfg.SourceChannelId} недоступен на g={cfg.GuildId}");
+                        continue;
+                    }
+
+                    var (added, images, scanned, removed, total) = await _gvrMessages
+                        .CollectAsync(channel, (int)cfg.Collection, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    await LoggingService.LogInformationAsync(
+                        "GOVOR",
+                        $"Сбор g={cfg.GuildId}: просмотрено {scanned}, новых {added}, картинок {images}, вычищено {removed}, всего в базе {total}");
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    await LoggingService.LogCriticalAsync("GOVOR", $"Ошибка автосбора g={cfg.GuildId}", ex);
+                }
             }
         }
 
@@ -565,7 +614,6 @@ namespace sblngavnav6.Core
             lock (_timerLock)
             {
                 _stopped = true;
-                _timer.Stop();
                 UnhookEvents();
                 timerTask = _timerTask;
             }
@@ -586,8 +634,6 @@ namespace sblngavnav6.Core
             lock (_timerLock)
             {
                 _stopped = true;
-                _timer.Stop();
-                _timer.Dispose();
                 UnhookEvents();
             }
             _stopping.Cancel();

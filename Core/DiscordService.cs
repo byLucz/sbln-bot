@@ -121,10 +121,10 @@ namespace sblngavnav6.Core
                 try
                 {
                     var gvrDb = _services.GetRequiredService<GVRDb>();
-                    var gvrConfig = _services.GetRequiredService<GVRConfig>();
+                    var gvrSettings = _services.GetRequiredService<GVRSettingsStore>();
 
-                    if (await gvrDb.LoadSettingsAsync(gvrConfig, stopping.Token))
-                        _commandHandler.UpdateTimerInterval(gvrConfig.IntervalMs);
+                    gvrSettings.LoadAll(await gvrDb.LoadAllSettingsAsync(stopping.Token));
+                    _commandHandler.SyncAllSchedules();
                 }
                 catch (OperationCanceledException) when (stopping.IsCancellationRequested) { throw; }
                 catch (Exception ex) { await LoggingService.LogErrorAsync("EXSRV", "Не удалось загрузить настройки говорилки", ex); }

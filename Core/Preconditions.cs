@@ -23,6 +23,15 @@ namespace sblngavnav6.Core
                 : Discord.Commands.PreconditionResult.FromSuccess();
     }
 
+    public class RequireSuperuserInteractionAttribute : Discord.Interactions.PreconditionAttribute
+    {
+        public override async Task<Discord.Interactions.PreconditionResult> CheckRequirementsAsync(
+            IInteractionContext context, ICommandInfo commandInfo, IServiceProvider services)
+            => await SuperuserGate.ErrorAsync(context.Client, context.Guild, context.User) is { } error
+                ? Discord.Interactions.PreconditionResult.FromError(error)
+                : Discord.Interactions.PreconditionResult.FromSuccess();
+    }
+
     public class RequireDevGuildAttribute : Discord.Commands.PreconditionAttribute
     {
         public override Task<Discord.Commands.PreconditionResult> CheckPermissionsAsync(

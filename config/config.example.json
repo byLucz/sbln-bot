@@ -70,7 +70,6 @@
   },
   "GVR": {
     "Database": "sbln_govor",
-    "Prefixes": "х,x",
-    "SourceChannelId": "0"
+    "Prefixes": "х,x"
   }
 }

@@ -61,7 +61,6 @@ namespace sblngavnav6.Data
 
                 public static readonly string gvrBase = Str("GVR:Database", Str("System:GvrBase", "sbln_govor"));
                 public static readonly string gvrPrefixes = Str("GVR:Prefixes", Str("System:GvrPrefixes"));
-                public static readonly ulong messageSourceChannelId = UL("GVR:SourceChannelId", UL("System:MessageSourceChannelId", 0));
 
                 public static readonly string weatherApiKey = Str("Api:WeatherApiKey");
                 public static readonly string streamCid = Str("Api:StreamCid");
