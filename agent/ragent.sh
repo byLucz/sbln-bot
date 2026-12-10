@@ -235,6 +235,26 @@ yt_cookies() {
     || echo '>> rasub_yt не ответил, смотри: ragent logs' >&2
 }
 
+yt_source() {
+  root
+  local current
+  current=$(setting RAGENT_YT_SOURCE)
+  current=${current:-def}
+  if (( $# == 0 )); then
+    echo "$current"
+    return
+  fi
+  if [[ $# != 1 || ( $1 != def && $1 != sc ) ]]; then
+    echo 'ragent yt source [def|sc]' >&2
+    return 1
+  fi
+  if [[ "$current" != "$1" ]]; then
+    set_env RAGENT_YT_SOURCE "$1"
+    if [[ -f "$YT_UNIT" ]]; then systemctl restart rasub-yt; fi
+  fi
+  echo "$1"
+}
+
 yt_cache() {
   root
   [[ -f "$YT_UNIT" ]] || { echo '>> сначала включи rasub_yt: ragent yt on' >&2; exit 1; }
@@ -386,6 +406,8 @@ install_agent() {
   local prev_remna prev_yt_port prev_cache_mode prev_cache_mb prev_free_mb prev_free_pct prev_chebur_url prev_chebur_tok
   prev_remna=$(setting RAGENT_SUB_REMNA)
   prev_yt_port=$(setting RAGENT_YT_PORT)
+  local prev_yt_source
+  prev_yt_source=$(setting RAGENT_YT_SOURCE)
   prev_cache_mode=$(setting RAGENT_YT_CACHE_MODE)
   prev_cache_mb=$(setting RAGENT_YT_CACHE_MB)
   prev_free_mb=$(setting RAGENT_YT_FREE_MB)
@@ -420,6 +442,7 @@ install_agent() {
     printf 'RAGENT_TOKEN=%s\nRAGENT_PORT=%s\nRAGENT_BRANCH=%s\n' "$token" "$port" "$branch"
     printf 'RAGENT_SUB_REMNA=%s\n' "${prev_remna:-1}"
     [[ -z "$prev_yt_port" ]] || printf 'RAGENT_YT_PORT=%s\n' "$prev_yt_port"
+    printf 'RAGENT_YT_SOURCE=%s\n' "${prev_yt_source:-def}"
     [[ -z "$prev_cache_mode" ]] || printf 'RAGENT_YT_CACHE_MODE=%s\n' "$prev_cache_mode"
     [[ -z "$prev_cache_mb" ]] || printf 'RAGENT_YT_CACHE_MB=%s\n' "$prev_cache_mb"
     [[ -z "$prev_free_mb" ]] || printf 'RAGENT_YT_FREE_MB=%s\n' "$prev_free_mb"
@@ -503,6 +526,7 @@ ragent remna on|off|status           вкл/выкл сабмодуль rasub_re
 ragent remna chebur-token <ток>|off  опциональный токен живых зондов Cheburcheck
 ragent yt on [порт]                  включить сабмодуль rasub_yt (порт по умолчанию 8688)
 ragent yt update                     обновить yt-dlp и Deno
+ragent yt source [def|sc]            источник поиска: обычный или SoundCloud
 ragent yt cache [fixed [MB]|dynamic [MB]]  настройка и статус кэша rasub_yt
 ragent yt cookies <файл>|off         cookies YouTube-аккаунта для 18+ роликов
 ragent yt off                        выключить сабмодуль rasub_yt
@@ -514,10 +538,11 @@ handle_yt() {
   case "${1:-}" in
     on) install_yt "${2:-}" ;;
     update) yt_update ;;
+    source) yt_source "${@:2}" ;;
     cookies) yt_cookies "${2:-}" ;;
     cache) yt_cache "${2:-}" "${3:-}" ;;
     off) yt_off ;;
-    *) echo 'ragent yt on [порт] | update | cache [fixed|dynamic [MB]] | cookies <файл>|off | off' >&2; exit 1 ;;
+    *) echo 'ragent yt on [порт] | update | source [def|sc] | cache [fixed|dynamic [MB]] | cookies <файл>|off | off' >&2; exit 1 ;;
   esac
 }
 
@@ -553,11 +578,11 @@ case "${1:-}" in
     health "scan?$query" | python3 -m json.tool --no-ensure-ascii
     ;;
   remna) remna_sub "${2:-status}" "${3:-}" ;;
-  yt|music) handle_yt "${2:-}" "${3:-}" "${4:-}" ;;
+  yt|music) handle_yt "${@:2}" ;;
   sub)
     case "${2:-}" in
       remna) remna_sub "${3:-status}" "${4:-}" ;;
-      yt|music) handle_yt "${3:-}" "${4:-}" "${5:-}" ;;
+      yt|music) handle_yt "${@:3}" ;;
       *) echo 'ragent sub remna|yt ...' >&2; exit 1 ;;
     esac
     ;;

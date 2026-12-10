@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 from ragent_sec import SecureHandler, SecureThreadingHTTPServer, VERSION, load_tls
 
 TOKEN = os.environ.get("RAGENT_TOKEN", "")
+SEARCH_PREFIX = "scsearch1:" if os.environ.get("RAGENT_YT_SOURCE") == "sc" else "ytsearch1:"
 PORT = int(os.environ.get("RAGENT_YT_PORT", "8688"))
 CACHE = Path(os.environ.get("CACHE_DIRECTORY", "/var/cache/rasub-yt")) / "audio"
 
@@ -169,7 +170,7 @@ def resolve(query):
     if re.match(r"^scsearch:", query, re.IGNORECASE):
         target = f"scsearch1:{query[len('scsearch:'):].strip()}"
     else:
-        target = query if re.match(r"^https?://", query) else f"ytsearch1:{query}"
+        target = query if re.match(r"^https?://", query) else f"{SEARCH_PREFIX}{query}"
     info, stderr = fetch(target, "yt-dlp не нашёл трек")
     if not info.get("id") and target.startswith("ytsearch1:"):
         target = f"scsearch1:{query}"
