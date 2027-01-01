@@ -24,7 +24,7 @@ namespace sblngavnav6.Audio8
         private readonly Audio8SearchService _search;
         private readonly Audio8Reserve _reserve;
         private readonly Audio8VoteService _vote;
-        private readonly Audio8SpotifyService _spotify;
+        private readonly Audio8LikesService _likes;
         private readonly Audio8Db _db;
         private readonly IHttpClientFactory _httpClientFactory;
 
@@ -33,7 +33,7 @@ namespace sblngavnav6.Audio8
             Audio8SearchService search,
             Audio8Reserve reserve,
             Audio8VoteService vote,
-            Audio8SpotifyService spotify,
+            Audio8LikesService likes,
             Audio8Db db,
             IHttpClientFactory httpClientFactory)
         {
@@ -41,7 +41,7 @@ namespace sblngavnav6.Audio8
             _search = search;
             _reserve = reserve;
             _vote = vote;
-            _spotify = spotify;
+            _likes = likes;
             _db = db;
             _httpClientFactory = httpClientFactory;
         }
@@ -73,7 +73,7 @@ namespace sblngavnav6.Audio8
 
                 if (!Audio8Query.IsAllowedUrl(query.Identifier))
                 {
-                    await ReplyAsync(embed: await Audio8Embeds.Error("играй", "такие ссылки не поддерживаются, только YouTube, SoundCloud, Spotify и вложения Discord"));
+                    await ReplyAsync(embed: await Audio8Embeds.Error("играй", "такие ссылки не поддерживаются, только YouTube, SoundCloud, Spotify, Apple Music и вложения Discord"));
                     return;
                 }
             }
@@ -731,28 +731,28 @@ namespace sblngavnav6.Audio8
         [Alias("мои", "любимые")]
         public async Task LikesAsync()
         {
-            if (!Audio8SpotifyService.Configured)
+            if (!Audio8LikesService.Configured)
             {
-                await ReplyAsync(embed: await Audio8Embeds.Error("лайки", "лайки Spotify не настроены"));
+                await ReplyAsync(embed: await Audio8Embeds.Error("лайки", "база лайков не настроена"));
                 return;
             }
 
-            (string PlaylistId, string PlaylistUrl, int Count)? playlist;
+            int count;
             try
             {
-                playlist = await _spotify.GetUserPlaylistAsync(Context.User.Id);
+                count = await _likes.GetUserLikesCountAsync(Context.User.Id);
             }
             catch (Exception ex)
             {
-                await LoggingService.LogWarningAsync(LogSource, $"Не прочитал лайки Spotify u={Context.User.Id}: {ex.Message}");
+                await LoggingService.LogWarningAsync(LogSource, $"Не прочитал лайки u={Context.User.Id}: {ex.Message}");
                 await ReplyAsync(embed: await Audio8Embeds.Error("лайки", "не удалось прочитать плейлист из БД"));
                 return;
             }
 
-            if (playlist is null)
+            if (count <= 0)
             {
                 await ReplyAsync(embed: await Audio8Embeds.Accent("лайки",
-                    "у тебя пока нет плейлиста лайков - раскрой меню ℹ️ под играющим треком и нажми ❤️"));
+                    "у тебя пока нет лайков - раскрой меню ℹ️ под играющим треком и нажми ❤️"));
                 return;
             }
 
@@ -760,7 +760,7 @@ namespace sblngavnav6.Audio8
             await _service.SendWithControlsAsync(
                 Context.Channel,
                 await Audio8Embeds.Accent("лайки",
-                    $"❤️ **[Плейлист {name}]({playlist.Value.PlaylistUrl})**\nТреков в плейлисте: **{playlist.Value.Count}**"),
+                    $"❤️ **Плейлист {name}**\nТреков в плейлисте: **{count}**"),
                 Audio8Controls.LikesCard(Context.User.Id));
         }
 

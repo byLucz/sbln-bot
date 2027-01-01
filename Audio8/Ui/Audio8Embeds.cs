@@ -107,6 +107,7 @@ namespace sblngavnav6.Audio8
                 "youtube" => "YouTube",
                 "soundcloud" => "SoundCloud",
                 "spotify" => "Spotify",
+                "applemusic" => "Apple Music",
                 "flowery" or "flowery-tts" => "TTS",
                 null or "" => "источник неизвестен",
                 _ => track.SourceName
@@ -321,22 +322,6 @@ namespace sblngavnav6.Audio8
                 lines.Add($"🗑️ Убрано треков до выбора: **{pick.Dropped}**");
 
             return EmbedHandler.Music("лист", string.Join("\n", lines), Color.Green);
-        }
-
-        public static Task<Embed> SpotifyLikePicks(LavalinkTrack sourceTrack, IReadOnlyList<SpotifyTrackInfo> candidates)
-        {
-            var lines = candidates.Select((candidate, index) =>
-            {
-                var duration = candidate.DurationMs > 0
-                    ? $" - {FormatTime(TimeSpan.FromMilliseconds(candidate.DurationMs))}"
-                    : "";
-                var author = string.IsNullOrWhiteSpace(candidate.Author) ? "unknown" : candidate.Author;
-                return $"{Emojis.Numbers[index]} {TrackLabel(author, candidate.Title, candidate.Url)}{duration}";
-            });
-
-            var title = Truncate(sourceTrack?.Title ?? "трек", 80);
-            var header = $"Точного совпадения в Spotify для **{title}** нет, выбери нужный вариант:";
-            return EmbedHandler.Music("лайки", header + "\n\n" + string.Join("\n", lines), Color.Purple);
         }
 
         public static Task<Embed> PickChosen(LavalinkTrack track) =>

@@ -14,25 +14,22 @@ namespace sblngavnav6.Audio8
     {
         private readonly Audio8Service _service;
         private readonly Audio8Reserve _reserve;
-        private readonly Audio8SpotifyService _spotify;
         private readonly Audio8Db _db;
 
         internal Audio8StatsV2Commands(
             Audio8Service service,
             Audio8Reserve reserve,
-            Audio8SpotifyService spotify,
             Audio8Db db)
         {
             _service = service;
             _reserve = reserve;
-            _spotify = spotify;
             _db = db;
         }
 
         [Command("лавастат")]
         public async Task LavaStatsAsync()
         {
-            var card = await Audio8StatsV2.LoadLavaStatsAsync(_service, _reserve, _spotify, _db);
+            var card = await Audio8StatsV2.LoadLavaStatsAsync(_service, _reserve, _db);
             if (card is null)
             {
                 await ReplyAsync("Статы пока нет...");
@@ -102,18 +99,15 @@ namespace sblngavnav6.Audio8
     {
         private readonly Audio8Service _service;
         private readonly Audio8Reserve _reserve;
-        private readonly Audio8SpotifyService _spotify;
         private readonly Audio8Db _db;
 
         internal Audio8StatsV2Components(
             Audio8Service service,
             Audio8Reserve reserve,
-            Audio8SpotifyService spotify,
             Audio8Db db)
         {
             _service = service;
             _reserve = reserve;
-            _spotify = spotify;
             _db = db;
         }
 
@@ -125,7 +119,7 @@ namespace sblngavnav6.Audio8
 
             await component.DeferAsync();
 
-            var card = await Audio8StatsV2.LoadLavaStatsAsync(_service, _reserve, _spotify, _db);
+            var card = await Audio8StatsV2.LoadLavaStatsAsync(_service, _reserve, _db);
             if (card is null)
             {
                 await component.FollowupAsync("Статы пока нет...", ephemeral: true);

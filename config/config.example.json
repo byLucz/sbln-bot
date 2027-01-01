@@ -51,11 +51,6 @@
     "LavaPass": "youshallnotpass",
     "AudioPath": ""
   },
-  "Spotify": {
-    "ClientId": "",
-    "ClientSecret": "",
-    "RefreshToken": ""
-  },
   "Mail": {
     "MailImapHost": "host.docker.internal",
     "MailImapPort": "993",

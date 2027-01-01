@@ -23,6 +23,8 @@ namespace sblngavnav6.Audio8
 
     internal sealed record Audio8RadioCandidate(string Query, string TrackKey);
 
+    internal sealed record Audio8LikedTrack(string TrackId, string SourceKey, string Title, string Author, DateTime LikedAtUtc);
+
     internal sealed record Audio8RankedTrack(string Title, string Author, int Plays);
 
     internal sealed record Audio8RankedAuthor(string Author, int Plays);
@@ -121,12 +123,6 @@ namespace sblngavnav6.Audio8
 
                 await using var conn = await ConnectAsync(cancellationToken).ConfigureAwait(false);
                 const string sql = @"
-                    CREATE TABLE IF NOT EXISTS spotify_playlists (
-                        user_id BIGINT UNSIGNED PRIMARY KEY,
-                        playlist_id VARCHAR(64) NOT NULL,
-                        playlist_url VARCHAR(255) NOT NULL,
-                        created_at DATETIME NOT NULL
-                    ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
                     CREATE TABLE IF NOT EXISTS spotify_likes (
                         user_id BIGINT UNSIGNED NOT NULL,
                         track_id VARCHAR(64) NOT NULL,
@@ -137,11 +133,6 @@ namespace sblngavnav6.Audio8
                         PRIMARY KEY (user_id, track_id),
                         INDEX idx_likes_track (track_id),
                         INDEX idx_likes_source (source_key)
-                    ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-                    CREATE TABLE IF NOT EXISTS spotify_state (
-                        k VARCHAR(64) PRIMARY KEY,
-                        v TEXT NOT NULL,
-                        updated_at DATETIME NOT NULL
                     ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
                     CREATE TABLE IF NOT EXISTS play_history (
                         id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -185,7 +176,7 @@ namespace sblngavnav6.Audio8
                 const string checkCharsetSql = @"
                     SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
                     WHERE TABLE_SCHEMA = DATABASE()
-                      AND TABLE_NAME IN ('spotify_playlists', 'spotify_likes', 'spotify_state', 'play_history', 'play_listeners')
+                      AND TABLE_NAME IN ('spotify_likes', 'play_history', 'play_listeners')
                       AND TABLE_COLLATION NOT LIKE 'utf8mb4%';";
 
                 await using (var checkCmd = new MySqlCommand(checkCharsetSql, conn) { CommandTimeout = CommandTimeoutSeconds })
@@ -257,37 +248,24 @@ namespace sblngavnav6.Audio8
             return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
         }
 
-        public async Task<(string PlaylistId, string PlaylistUrl)?> GetSpotifyPlaylistAsync(ulong userId)
+        public async Task<bool> HasLikeAsync(ulong userId, string trackId, string sourceKey)
         {
-            await EnsureSchemaAsync().ConfigureAwait(false);
-            await using var conn = await ConnectAsync().ConfigureAwait(false);
-            await using var cmd = Cmd(conn, "SELECT playlist_id, playlist_url FROM spotify_playlists WHERE user_id = @u LIMIT 1");
-            cmd.Parameters.AddWithValue("@u", userId);
-            await using var reader = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
-            return await reader.ReadAsync().ConfigureAwait(false)
-                ? (reader.GetString("playlist_id"), reader.GetString("playlist_url"))
-                : null;
+            var hasSource = !string.IsNullOrWhiteSpace(sourceKey);
+            var sql = hasSource
+                ? "SELECT COUNT(*) FROM spotify_likes WHERE user_id = @u AND (track_id = @t OR source_key = @s)"
+                : "SELECT COUNT(*) FROM spotify_likes WHERE user_id = @u AND track_id = @t";
+
+            return Convert.ToInt32(await ScalarAsync(
+                sql,
+                cmd =>
+                {
+                    cmd.Parameters.AddWithValue("@u", userId);
+                    cmd.Parameters.AddWithValue("@t", Truncate(trackId ?? "", 64));
+                    if (hasSource) cmd.Parameters.AddWithValue("@s", Truncate(sourceKey, 255));
+                }).ConfigureAwait(false)) > 0;
         }
 
-        public Task UpsertSpotifyPlaylistAsync(ulong userId, string playlistId, string playlistUrl) => ExecAsync(@"
-            INSERT INTO spotify_playlists (user_id, playlist_id, playlist_url, created_at)
-            VALUES (@u, @p, @url, @now)
-            ON DUPLICATE KEY UPDATE playlist_id = @p, playlist_url = @url",
-            cmd =>
-            {
-                cmd.Parameters.AddWithValue("@u", userId);
-                cmd.Parameters.AddWithValue("@p", Truncate(playlistId ?? "", 64));
-                cmd.Parameters.AddWithValue("@url", Truncate(playlistUrl ?? "", 255));
-                cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
-            });
-
-        public async Task<bool> HasSpotifyLikeAsync(ulong userId, string trackId) =>
-            Convert.ToInt32(await ScalarAsync(
-                "SELECT COUNT(*) FROM spotify_likes WHERE user_id = @u AND track_id = @t",
-                cmd => { cmd.Parameters.AddWithValue("@u", userId); cmd.Parameters.AddWithValue("@t", Truncate(trackId ?? "", 64)); })
-                .ConfigureAwait(false)) > 0;
-
-        public Task AddSpotifyLikeAsync(ulong userId, string trackId, string sourceKey, string title, string author) => ExecAsync(@"
+        public Task AddLikeAsync(ulong userId, string trackId, string sourceKey, string title, string author) => ExecAsync(@"
             INSERT IGNORE INTO spotify_likes (user_id, track_id, source_key, title, author, liked_at)
             VALUES (@u, @t, @s, @title, @author, @now)",
             cmd =>
@@ -300,29 +278,22 @@ namespace sblngavnav6.Audio8
                 cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
             });
 
-        public Task RemoveSpotifyLikeAsync(ulong userId, string trackId) => ExecAsync(
-            "DELETE FROM spotify_likes WHERE user_id = @u AND track_id = @t",
-            cmd => { cmd.Parameters.AddWithValue("@u", userId); cmd.Parameters.AddWithValue("@t", Truncate(trackId ?? "", 64)); });
+        public Task RemoveLikeAsync(ulong userId, string trackId, string sourceKey)
+        {
+            var hasSource = !string.IsNullOrWhiteSpace(sourceKey);
+            var sql = hasSource
+                ? "DELETE FROM spotify_likes WHERE user_id = @u AND (track_id = @t OR source_key = @s)"
+                : "DELETE FROM spotify_likes WHERE user_id = @u AND track_id = @t";
 
-        public Task DeleteAllSpotifyLikesForUserAsync(ulong userId) => ExecAsync(
-            "DELETE FROM spotify_likes WHERE user_id = @u",
-            cmd => cmd.Parameters.AddWithValue("@u", userId));
-
-        public async Task<string> GetSpotifyStateAsync(string key, CancellationToken ct = default) =>
-            await ScalarAsync("SELECT v FROM spotify_state WHERE k = @k LIMIT 1",
-                cmd => cmd.Parameters.AddWithValue("@k", Truncate(key ?? "", 64)), ct).ConfigureAwait(false) is string v ? v : null;
-
-        public Task SetSpotifyStateAsync(string key, string value, CancellationToken ct = default) => ExecAsync(@"
-            INSERT INTO spotify_state (k, v, updated_at) VALUES (@k, @v, @now)
-            ON DUPLICATE KEY UPDATE v = @v, updated_at = @now",
-            cmd =>
+            return ExecAsync(sql, cmd =>
             {
-                cmd.Parameters.AddWithValue("@k", Truncate(key ?? "", 64));
-                cmd.Parameters.AddWithValue("@v", value ?? "");
-                cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
-            }, ct);
+                cmd.Parameters.AddWithValue("@u", userId);
+                cmd.Parameters.AddWithValue("@t", Truncate(trackId ?? "", 64));
+                if (hasSource) cmd.Parameters.AddWithValue("@s", Truncate(sourceKey, 255));
+            });
+        }
 
-        public async Task<int> CountSpotifyLikesForTrackAsync(string trackId, string sourceKey)
+        public async Task<int> CountLikesForTrackAsync(string trackId, string sourceKey)
         {
             var hasTrack = !string.IsNullOrWhiteSpace(trackId);
             var hasSource = !string.IsNullOrWhiteSpace(sourceKey);
@@ -342,9 +313,33 @@ namespace sblngavnav6.Audio8
             }).ConfigureAwait(false));
         }
 
-        public async Task<int> CountSpotifyLikesForUserAsync(ulong userId) =>
+        public async Task<int> CountLikesForUserAsync(ulong userId) =>
             Convert.ToInt32(await ScalarAsync("SELECT COUNT(*) FROM spotify_likes WHERE user_id = @u",
                 cmd => cmd.Parameters.AddWithValue("@u", userId)).ConfigureAwait(false));
+
+        public async Task<List<Audio8LikedTrack>> GetUserLikesAsync(ulong userId, int limit)
+        {
+            await EnsureSchemaAsync().ConfigureAwait(false);
+            await using var conn = await ConnectAsync().ConfigureAwait(false);
+            await using var cmd = Cmd(conn,
+                "SELECT track_id, source_key, title, author, liked_at FROM spotify_likes WHERE user_id = @u ORDER BY liked_at DESC LIMIT @lim");
+            cmd.Parameters.AddWithValue("@u", userId);
+            cmd.Parameters.AddWithValue("@lim", Math.Clamp(limit, 1, 1000));
+
+            var result = new List<Audio8LikedTrack>();
+            await using var reader = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
+            while (await reader.ReadAsync().ConfigureAwait(false))
+            {
+                result.Add(new Audio8LikedTrack(
+                    reader.IsDBNull(0) ? "" : reader.GetString(0),
+                    reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    reader.IsDBNull(3) ? "" : reader.GetString(3),
+                    reader.GetDateTime(4)));
+            }
+
+            return result;
+        }
 
         private (long Plays, long Likes, DateTimeOffset At)? _totalsCache;
 
@@ -843,7 +838,7 @@ namespace sblngavnav6.Audio8
                 {
                     var takeUsers = listenerIds.Take(20).ToArray();
                     var placeholders = string.Join(",", takeUsers.Select((_, i) => $"@u{i}"));
-                    var likesSql = $"SELECT track_id, source_key FROM spotify_likes WHERE user_id IN ({placeholders}) ORDER BY liked_at DESC LIMIT 60";
+                    var likesSql = $"SELECT track_id, source_key, title, author FROM spotify_likes WHERE user_id IN ({placeholders}) ORDER BY liked_at DESC LIMIT 60";
 
                     await using var likesCmd = Cmd(conn, likesSql);
                     for (var i = 0; i < takeUsers.Length; i++)
@@ -853,18 +848,22 @@ namespace sblngavnav6.Audio8
                     while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
                     {
                         var trackId = r.IsDBNull(0) ? null : r.GetString(0);
-                        if (string.IsNullOrWhiteSpace(trackId))
+                        var sourceKey = r.IsDBNull(1) ? null : r.GetString(1);
+                        var title = r.IsDBNull(2) ? null : r.GetString(2);
+                        var author = r.IsDBNull(3) ? null : r.GetString(3);
+
+                        var query = Audio8LikesService.ResolvePlayableQuery(trackId, sourceKey, title, author, Prefixes.YouTube);
+                        if (string.IsNullOrWhiteSpace(query))
                             continue;
 
-                        var url = $"https://open.spotify.com/track/{trackId}";
-                        var canonicalKey = "u:" + url;
-                        var sourceKey = r.IsDBNull(1) ? null : r.GetString(1);
-                        var key = string.IsNullOrWhiteSpace(sourceKey) ? canonicalKey : sourceKey;
+                        var canonicalKey = string.IsNullOrWhiteSpace(sourceKey) ? trackId : sourceKey;
+                        if (string.IsNullOrWhiteSpace(canonicalKey))
+                            canonicalKey = query;
 
-                        var addedCanonical = seen.Add(canonicalKey);
-                        var addedKey = key == canonicalKey || seen.Add(key);
-                        if (addedCanonical && addedKey)
-                            likes.Add(new Audio8RadioCandidate(url, key));
+                        var addedQuery = seen.Add(query);
+                        var addedKey = canonicalKey == query || seen.Add(canonicalKey);
+                        if (addedQuery && addedKey)
+                            likes.Add(new Audio8RadioCandidate(query, canonicalKey));
                     }
                 }
 

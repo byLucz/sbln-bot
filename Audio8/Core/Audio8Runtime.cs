@@ -518,7 +518,7 @@ namespace sblngavnav6.Audio8
                 .AddSingleton<Audio8SearchService>()
                 .AddSingleton<Audio8Reserve>()
                 .AddSingleton<Audio8Db>()
-                .AddSingleton<Audio8SpotifyService>()
+                .AddSingleton<Audio8LikesService>()
                 .AddSingleton<Audio8Interactions>()
                 .AddSingleton<Audio8VoteService>()
                 .AddSingleton(provider => new Audio8Runtime(

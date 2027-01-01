@@ -641,40 +641,10 @@ namespace sblngavnav6.Audio8
                 if (result.IsPlaylist)
                 {
                     var start = ResolvePlaylistStart(result, plan, tracks);
-                    var available = tracks.Length - start;
-                    var take = Math.Min(Math.Min(available, Limits.MaxPlaylistTracks), room);
-
-                    if (take <= 0)
-                        return Audio8PlayResult.Nothing;
-
-                    var items = tracks
-                        .Skip(start)
-                        .Take(take)
-                        .Select(track => new TrackQueueItem(new TrackReference(track)))
-                        .ToArray();
-
-                    string[] hoistKeys = null;
-
-                    if (idle && player.Queue.IsEmpty)
-                    {
-                        await player.PlayAsync(items[0], enqueue: false, cancellationToken: cancellationToken).ConfigureAwait(false);
-                        if (items.Length > 1)
-                            await player.Queue.AddRangeAsync(items[1..], cancellationToken).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        var hadQueueBefore = !player.Queue.IsEmpty;
-                        await player.Queue.AddRangeAsync(items, cancellationToken).ConfigureAwait(false);
-                        await StartHeadIfIdleAsync(player, cancellationToken).ConfigureAwait(false);
-
-                        if (hadQueueBefore && player.Queue.Count > items.Length)
-                            hoistKeys = items.Select(item => TrackKey(((ITrackQueueItem)item).Track)).ToArray();
-                    }
-
+                    var slice = tracks.Skip(start).ToArray();
                     var name = string.IsNullOrWhiteSpace(result.Playlist?.Name) ? "плейлист" : result.Playlist.Name;
                     var url = Uri.TryCreate(plan.Identifier, UriKind.Absolute, out _) ? plan.Identifier : null;
-
-                    return Audio8PlayResult.Playlist(name, url, items.Length, available - take, hoistKeys);
+                    return await EnqueueTrackSliceAsync(player, slice, name, url, idle, room, skippedOffset: 0, cancellationToken).ConfigureAwait(false);
                 }
 
                 if (room <= 0)
@@ -698,6 +668,68 @@ namespace sblngavnav6.Audio8
 
                 return Audio8PlayResult.Enqueued(track);
             }, cancellationToken).ConfigureAwait(false);
+        }
+
+        public async Task<Audio8PlayResult> EnqueueTracksAsync(
+            Audio8Player player,
+            IReadOnlyList<LavalinkTrack> tracks,
+            string playlistName,
+            int skipped = 0,
+            CancellationToken cancellationToken = default)
+        {
+            if (tracks is null || tracks.Count == 0)
+                return Audio8PlayResult.Nothing;
+
+            return await player.LockedAsync(async () =>
+            {
+                player.ClearRadioBuffer();
+                var idle = player.CurrentTrack is null;
+                var room = Math.Max(0, Limits.MaxQueueTracks - player.Queue.Count + (idle ? 1 : 0));
+                return await EnqueueTrackSliceAsync(player, tracks, playlistName, null, idle, room, skipped, cancellationToken).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+
+        private static async Task<Audio8PlayResult> EnqueueTrackSliceAsync(
+            Audio8Player player,
+            IReadOnlyList<LavalinkTrack> tracks,
+            string playlistName,
+            string playlistUrl,
+            bool idle,
+            int room,
+            int skippedOffset,
+            CancellationToken cancellationToken)
+        {
+            var available = tracks.Count;
+            var take = Math.Min(Math.Min(available, Limits.MaxPlaylistTracks), room);
+
+            if (take <= 0)
+                return Audio8PlayResult.Nothing;
+
+            var items = tracks
+                .Take(take)
+                .Select(track => new TrackQueueItem(new TrackReference(track)))
+                .ToArray();
+
+            string[] hoistKeys = null;
+
+            if (idle && player.Queue.IsEmpty)
+            {
+                await player.PlayAsync(items[0], enqueue: false, cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (items.Length > 1)
+                    await player.Queue.AddRangeAsync(items[1..], cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                var hadQueueBefore = !player.Queue.IsEmpty;
+                await player.Queue.AddRangeAsync(items, cancellationToken).ConfigureAwait(false);
+                await StartHeadIfIdleAsync(player, cancellationToken).ConfigureAwait(false);
+
+                if (hadQueueBefore && player.Queue.Count > items.Length)
+                    hoistKeys = items.Select(item => TrackKey(((ITrackQueueItem)item).Track)).ToArray();
+            }
+
+            var name = string.IsNullOrWhiteSpace(playlistName) ? "плейлист" : playlistName;
+            return Audio8PlayResult.Playlist(name, playlistUrl, items.Length, available - take + Math.Max(0, skippedOffset), hoistKeys);
         }
 
         private static async Task StartHeadIfIdleAsync(Audio8Player player, CancellationToken cancellationToken)
@@ -1576,7 +1608,7 @@ namespace sblngavnav6.Audio8
                 _persistence.LastSavedAtUtc);
         }
 
-        internal async Task<Audio8StatsContext> BuildStatsContextAsync(Audio8Db db, Audio8SpotifyService spotify)
+        internal async Task<Audio8StatsContext> BuildStatsContextAsync(Audio8Db db)
         {
             var players = _audio.Players.Players.OfType<Audio8Player>().ToArray();
             var loadCount = Interlocked.Read(ref _loadCount);
@@ -1593,10 +1625,6 @@ namespace sblngavnav6.Audio8
                 Interlocked.Read(ref _sessionReserveSaves),
                 loadCount,
                 avgLoadMs,
-                spotify.ResolvedCacheCount,
-                spotify.AutoMatchesCount,
-                spotify.ChoicePromptsCount,
-                spotify.RateLimitRemainingSeconds,
                 db.BufferedPlaysCount,
                 db.FlushBackoffSeconds,
                 dbTotals.Plays,

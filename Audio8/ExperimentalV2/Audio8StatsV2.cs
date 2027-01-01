@@ -28,7 +28,6 @@ namespace sblngavnav6.Audio8
         public static async Task<MessageComponent> LoadLavaStatsAsync(
             Audio8Service service,
             Audio8Reserve reserve,
-            Audio8SpotifyService spotify,
             Audio8Db db)
         {
             if (!service.Stats.TryGetSnapshot(out var stats, out var age))
@@ -37,7 +36,7 @@ namespace sblngavnav6.Audio8
             return LavaStats(
                 stats,
                 age,
-                await service.BuildStatsContextAsync(db, spotify).ConfigureAwait(false),
+                await service.BuildStatsContextAsync(db).ConfigureAwait(false),
                 await reserve.StatusAsync().ConfigureAwait(false));
         }
 
@@ -122,7 +121,6 @@ namespace sblngavnav6.Audio8
             var hasLoss = hasFrames && lossRate > 0.02;
             var hasWarn = context.BufferedPlays > 0
                 || context.FlushBackoffSeconds > 0
-                || context.SpotifyRateLimitSeconds > 0
                 || statistics.ProcessorUsage.SystemLoad > 0.75;
 
             var statusBadge = hasLoss ? "🔴 потери фреймов" : hasWarn ? "🟡 есть предупреждения" : "🟢 в норме";
@@ -162,23 +160,17 @@ namespace sblngavnav6.Audio8
             {
                 "**⚡ Audio8**",
                 string.Join(" / ", sessionParts),
-                loadLine,
-                $"Spotify: кэш `{context.SpotifyCache}`, авто `{context.SpotifyAutoMatches}` / выбор `{context.SpotifyChoicePrompts}`"
+                loadLine
             };
 
             if (context.DbTotalsAvailable)
                 audioLines.Add($"всего в БД: `{context.DbTotalPlays}` {Audio8Embeds.TrackWord(context.DbTotalPlays)} / `{context.DbTotalLikes}` ❤️");
 
-            var warnings = new List<string>();
             if (context.BufferedPlays > 0 || context.FlushBackoffSeconds > 0)
             {
                 var backoff = context.FlushBackoffSeconds > 0 ? $" (пауза {context.FlushBackoffSeconds}с)" : "";
-                warnings.Add($"⚠️ буфер БД: `{context.BufferedPlays}`{backoff}");
+                audioLines.Add($"⚠️ буфер БД: `{context.BufferedPlays}`{backoff}");
             }
-            if (context.SpotifyRateLimitSeconds > 0)
-                warnings.Add($"429 Spotify: `{context.SpotifyRateLimitSeconds}с`");
-            if (warnings.Count > 0)
-                audioLines.Add(string.Join(", ", warnings));
 
             return ComponentsV2Handler.MusicCard()
                 .HeaderWithButton(

@@ -59,6 +59,7 @@ namespace sblngavnav6.Audio8
             public const string YouTube = "ytsearch:";
             public const string SoundCloud = "scsearch:";
             public const string Spotify = "spsearch:";
+            public const string AppleMusic = "amsearch:";
             public const string Tts = "ftts:";
             public const string TtsScheme = "ftts://";
         }
@@ -84,7 +85,7 @@ namespace sblngavnav6.Audio8
             public const string QueuePickModal = "a8qpickmodal";
             public const string RecentPlaylist = "a8recent";
             public const string LikesPlay = "a8likesplay";
-            public const string SpotifyLikePick = "a8slike";
+            public const string LikesExport = "a8likesexport";
             public const string Config = "a8cfg";
             public const string LavaStatsV2 = "a8lstat";
             public const string MusicStatsV2 = "a8mstat";
@@ -102,6 +103,7 @@ namespace sblngavnav6.Audio8
             public const string Resume = "▶️";
             public const string Like = "❤️";
             public const string Radio = "📻";
+            public const string Export = "📤";
             public static readonly string[] Numbers = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"];
         }
 
@@ -116,7 +118,7 @@ namespace sblngavnav6.Audio8
             public const string Like = "Лайк";
             public const string Radio = "Радио";
             public const string PlayNow = "Включить сейчас";
-            public const string OpenSpotify = "Открыть в Spotify";
+            public const string Export = "Перенести";
             public const string Hoist = "В начало листа";
             public const string VoteSkip = "Пропустить озвучку";
             public const string QueuePick = "Выбрать трек";
