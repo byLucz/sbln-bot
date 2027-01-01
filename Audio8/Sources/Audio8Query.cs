@@ -18,13 +18,15 @@ namespace sblngavnav6.Audio8
         [
             (Prefixes.YouTube, "YouTube"),
             (Prefixes.SoundCloud, "SoundCloud"),
-            (Prefixes.Spotify, "Spotify")
+            (Prefixes.Spotify, "Spotify"),
+            (Prefixes.AppleMusic, "Apple Music")
         ];
 
         public static string DisplayName(string prefix) => prefix switch
         {
             Prefixes.Spotify => "Spotify",
             Prefixes.SoundCloud => "SoundCloud",
+            Prefixes.AppleMusic => "Apple Music",
             _ => "YouTube"
         };
 
@@ -32,6 +34,7 @@ namespace sblngavnav6.Audio8
             query.StartsWith(Prefixes.YouTube, StringComparison.OrdinalIgnoreCase) ||
             query.StartsWith(Prefixes.SoundCloud, StringComparison.OrdinalIgnoreCase) ||
             query.StartsWith(Prefixes.Spotify, StringComparison.OrdinalIgnoreCase) ||
+            query.StartsWith(Prefixes.AppleMusic, StringComparison.OrdinalIgnoreCase) ||
             query.StartsWith(Prefixes.Tts, StringComparison.OrdinalIgnoreCase);
 
         private static bool IsHttpUri(string value, out Uri uri) =>
@@ -92,6 +95,7 @@ namespace sblngavnav6.Audio8
             if (query.StartsWith(Prefixes.YouTube, StringComparison.OrdinalIgnoreCase)) return ("YouTube", false);
             if (query.StartsWith(Prefixes.SoundCloud, StringComparison.OrdinalIgnoreCase)) return ("SoundCloud", false);
             if (query.StartsWith(Prefixes.Spotify, StringComparison.OrdinalIgnoreCase)) return ("Spotify", false);
+            if (query.StartsWith(Prefixes.AppleMusic, StringComparison.OrdinalIgnoreCase)) return ("Apple Music", false);
             if (query.StartsWith(Prefixes.Tts, StringComparison.OrdinalIgnoreCase)) return ("TTS", true);
 
             if (IsHttpUri(query, out var uri))
@@ -100,6 +104,7 @@ namespace sblngavnav6.Audio8
                 if (IsYouTubeHost(host)) return ("YouTube", true);
                 if (HostMatches(host, "soundcloud.com")) return ("SoundCloud", true);
                 if (HostMatches(host, "spotify.com") || HostMatches(host, "spotify.link")) return ("Spotify", true);
+                if (HostMatches(host, "music.apple.com")) return ("Apple Music", true);
                 if (host.Equals("cdn.discordapp.com", StringComparison.OrdinalIgnoreCase) || host.Equals("media.discordapp.net", StringComparison.OrdinalIgnoreCase)) return ("Discord", true);
                 return ("ссылка", true);
             }
@@ -211,6 +216,9 @@ namespace sblngavnav6.Audio8
         [GeneratedRegex(@"^\s*(?:склауд|саундклауд)\s+", RegexOptions.IgnoreCase)]
         private static partial Regex SoundCloudPrefixRegex();
 
+        [GeneratedRegex(@"^\s*(?:эпл|ам|apple)\s+", RegexOptions.IgnoreCase)]
+        private static partial Regex AppleMusicPrefixRegex();
+
         public static Audio8QueryPlan Normalize(string raw, string defaultPrefix)
         {
             var playlistIndex = 0;
@@ -291,6 +299,8 @@ namespace sblngavnav6.Audio8
                 query = Prefixes.Spotify + SpotifyPrefixRegex().Replace(query, string.Empty).Trim();
             else if (!isUrl && SoundCloudPrefixRegex().IsMatch(query))
                 query = Prefixes.SoundCloud + SoundCloudPrefixRegex().Replace(query, string.Empty).Trim();
+            else if (!isUrl && AppleMusicPrefixRegex().IsMatch(query))
+                query = Prefixes.AppleMusic + AppleMusicPrefixRegex().Replace(query, string.Empty).Trim();
             else if (!isUrl && !Audio8Query.HasKnownPrefix(query))
                 query = defaultPrefix + query;
 
@@ -309,7 +319,7 @@ namespace sblngavnav6.Audio8
             listId.Equals("WL", StringComparison.OrdinalIgnoreCase);
 
         private static readonly string[] AllowedHosts =
-            ["youtube.com", "youtu.be", "soundcloud.com", "spotify.com", "spotify.link", "cdn.discordapp.com", "media.discordapp.net"];
+            ["youtube.com", "youtu.be", "soundcloud.com", "spotify.com", "spotify.link", "music.apple.com", "cdn.discordapp.com", "media.discordapp.net"];
 
         public static bool IsAllowedUrl(string identifier)
         {

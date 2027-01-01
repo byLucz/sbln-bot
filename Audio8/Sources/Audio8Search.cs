@@ -41,6 +41,7 @@ namespace sblngavnav6.Audio8
             var failedSource = normalizedQuery.StartsWith(Prefixes.YouTube, StringComparison.OrdinalIgnoreCase) ? "youtube"
                 : normalizedQuery.StartsWith(Prefixes.SoundCloud, StringComparison.OrdinalIgnoreCase) ? "soundcloud"
                 : normalizedQuery.StartsWith(Prefixes.Spotify, StringComparison.OrdinalIgnoreCase) ? "spotify"
+                : normalizedQuery.StartsWith(Prefixes.AppleMusic, StringComparison.OrdinalIgnoreCase) ? "applemusic"
                 : null;
 
             if (!string.IsNullOrWhiteSpace(rawText))
@@ -110,9 +111,10 @@ namespace sblngavnav6.Audio8
             var normalizedFailed = failedSource?.Trim().ToLowerInvariant();
             IEnumerable<string> prefixes = normalizedFailed switch
             {
-                "spotify" => [Prefixes.SoundCloud, Prefixes.YouTube],
-                "youtube" => [Prefixes.SoundCloud, Prefixes.Spotify],
-                "soundcloud" => [Prefixes.YouTube, Prefixes.Spotify],
+                "spotify" => [Prefixes.SoundCloud, Prefixes.YouTube, Prefixes.AppleMusic],
+                "youtube" => [Prefixes.SoundCloud, Prefixes.Spotify, Prefixes.AppleMusic],
+                "soundcloud" => [Prefixes.YouTube, Prefixes.Spotify, Prefixes.AppleMusic],
+                "applemusic" => [Prefixes.YouTube, Prefixes.SoundCloud, Prefixes.Spotify],
                 _ => Audio8Query.Fallbacks.Select(fallback => fallback.Prefix)
             };
 
