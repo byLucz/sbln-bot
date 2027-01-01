@@ -11,7 +11,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 SKEW = 60
 NONCE_TTL = 120
 MAX_NONCES = 8192

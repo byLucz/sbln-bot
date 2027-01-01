@@ -569,7 +569,7 @@ case "${1:-}" in
   clean)
     root
     systemctl start ragent-clean.service
-    df -h / | tail -1
+    python3 -c 'import json; d=json.load(open("/var/lib/private/ragent/clean.result",encoding="utf-8")); det=d.get("details") or {}; print("docker: %d MB, journald: %d MB, логи: %d MB, кеш/tmp: %d MB" % (det.get("docker",0)//1048576, det.get("journald",0)//1048576, det.get("logs",0)//1048576, det.get("cache",0)//1048576)); print("освобождено %d MB, свободно %d GB" % (d.get("freed",0)//1048576, d.get("free",0)//1073741824))' 2>/dev/null || df -h / | tail -1
     ;;
   scan)
     root
