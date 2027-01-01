@@ -18,7 +18,6 @@
     <File Path="install.sh" />
     <File Path="README.md" />
     <File Path="sbln.sh" />
-    <File Path="sblnproto.sh" />
   </Folder>
   <Folder Name="/Solution Items/.github/">
     <File Path=".github/workflows/release.yml" />

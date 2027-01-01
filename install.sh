@@ -30,11 +30,10 @@ else
     git clone --branch "$branch" --recurse-submodules "$REPO" "$ROOT"
   fi
 fi
-[[ -d "$ROOT/.git" ]] && git -C "$ROOT" submodule update --init --recursive
+if [[ -d "$ROOT/.git" ]]; then git -C "$ROOT" submodule update --init --recursive; fi
 install -d -m 0755 /usr/local/bin
 if [[ "$channel" = proto ]]; then
-  install -m 0755 "$ROOT/sblnproto.sh" /usr/local/bin/sblnproto
-  [[ -e /usr/local/bin/sbln ]] || install -m 0755 "$ROOT/sbln.sh" /usr/local/bin/sbln
+  install -m 0755 "$ROOT/sbln.sh" /usr/local/bin/sblnproto
 else
   install -m 0755 "$ROOT/sbln.sh" /usr/local/bin/sbln
 fi
@@ -54,7 +53,11 @@ else
 fi
 if [[ ! -f "$CONFIG" ]]; then
   install -m 0660 -o "$config_uid" -g "$SBLN_GROUP" "$ROOT/config/$example" "$CONFIG"
-  echo "Создан $CONFIG. Заполни конфиг и повтори установку."
+  if [[ "$channel" = proto ]]; then
+    echo "Создан $CONFIG. Заполни конфиг (sblnproto config) и повтори установку."
+  else
+    echo "Создан $CONFIG. Заполни конфиг (sbln config) и повтори установку."
+  fi
   [[ -n "$config_user" ]] || echo "Для доступа админа к конфигу: usermod -aG $SBLN_GROUP <user>"
   exit 1
 fi

@@ -18,7 +18,6 @@ sbln.sh
 agent/
 README*
 install.sh
-sblnproto.sh
 **/.git
 external/DTF/artifacts/
 output/
