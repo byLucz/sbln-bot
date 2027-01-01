@@ -61,9 +61,15 @@ namespace sblngavnav6.PPM
         public static Embed BuildInboxEmbed(PpmMailbox box, IReadOnlyList<PpmMessageView> msgs)
         {
             var fields = msgs
-                .Select(msg => new EmbedFieldSpec(
-                    Truncate($"✉️ {Truncate(msg.Subject, 200)} / {msg.Date:dd.MM HH:mm}{(msg.Folder is null ? "" : $" / {msg.Folder}")}", EmbedHandler.MaxFieldName),
-                    Truncate($"**От:** {Truncate(msg.From, 200)}\n{Truncate(msg.Body, 700)}", EmbedHandler.MaxFieldValue)))
+                .Select(msg =>
+                {
+                    var subject = CollapseSpaces(msg.Subject) is { Length: > 0 } s ? s : "(без темы)";
+                    var from = CollapseSpaces(msg.From) is { Length: > 0 } f ? f : "(неизвестно)";
+                    var body = string.IsNullOrWhiteSpace(msg.Body) ? "(пусто)" : msg.Body.Trim();
+                    return new EmbedFieldSpec(
+                        Truncate($"✉️ {Truncate(subject, 200)} / {msg.Date:dd.MM HH:mm}{(msg.Folder is null ? "" : $" / {msg.Folder}")}", EmbedHandler.MaxFieldName),
+                        Truncate($"**От:** {Truncate(from, 200)}\n{Truncate(body, 700)}", EmbedHandler.MaxFieldValue));
+                })
                 .ToArray();
 
             return EmbedHandler.Build(new EmbedSpec

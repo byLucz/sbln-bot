@@ -1,18 +1,50 @@
 using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Security;
+using MimeKit;
 using sblngavnav6.Common;
 using sblngavnav6.Data;
 using sblngavnav6.Services;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
+using static sblngavnav6.Common.Utils.Text;
 using static sblngavnav6.Data.DataRoots;
 
 namespace sblngavnav6.PPM
 {
-    public sealed class PpmService : IAsyncDisposable
+    public sealed partial class PpmService : IAsyncDisposable
     {
         private const string LogSource = "PPMAN";
+        private const int MaxInlineLinkLength = 250;
+
+        [GeneratedRegex(@"<!--.*?-->", RegexOptions.Singleline)]
+        private static partial Regex HtmlCommentRegex();
+
+        [GeneratedRegex(@"<(head|style|script|noscript|title)\b[^>]*>.*?</\1>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+        private static partial Regex HtmlIgnoredBlockRegex();
+
+        [GeneratedRegex(@"<a\b[^>]*\bhref\s*=\s*(?:""(?<url>https?://[^""]+)""|'(?<url>https?://[^']+)')[^>]*>(?<text>.*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+        private static partial Regex HtmlAnchorRegex();
+
+        [GeneratedRegex(@"<\s*(?:br\s*/?|hr\s*/?|/\s*(?:p|div|tr|li|h[1-6]|blockquote))\s*>", RegexOptions.IgnoreCase)]
+        private static partial Regex HtmlLineBreakRegex();
+
+        [GeneratedRegex(@"<\s*/\s*(?:td|th)\s*>", RegexOptions.IgnoreCase)]
+        private static partial Regex HtmlCellBreakRegex();
+
+        [GeneratedRegex(@"<[^>]+>", RegexOptions.Singleline)]
+        private static partial Regex HtmlTagRegex();
+
+        [GeneratedRegex(@"[ \t]+")]
+        private static partial Regex HorizontalSpacesRegex();
+
+        [GeneratedRegex(@"\n{3,}")]
+        private static partial Regex ExtraBlankLinesRegex();
+
+        [GeneratedRegex(@"[\u200B\u200C\u200D\uFEFF\u034F\u00AD]")]
+        private static partial Regex InvisibleCharsRegex();
 
         private readonly PpmServerService _mail;
         private readonly PpmPanels _panels;
@@ -319,14 +351,108 @@ namespace sblngavnav6.PPM
 
                 result.Add(new PpmMessageView
                 {
-                    From = message.From?.ToString() ?? "(неизвестно)",
-                    Subject = string.IsNullOrWhiteSpace(message.Subject) ? "(без темы)" : message.Subject,
+                    From = FormatSender(message.From),
+                    Subject = CollapseSpaces(message.Subject) is { Length: > 0 } subject ? subject : "(без темы)",
                     Date = message.Date.LocalDateTime,
-                    Body = message.TextBody ?? message.HtmlBody ?? "(пусто)",
+                    Body = ExtractReadableBody(message),
                     Folder = label
                 });
             }
         }
+
+        internal static string FormatSender(InternetAddressList from)
+        {
+            var mailbox = from?.Mailboxes.FirstOrDefault();
+            if (mailbox is not null)
+            {
+                var name = CollapseSpaces(mailbox.Name);
+                var address = mailbox.Address?.Trim() ?? "";
+                if (!string.IsNullOrWhiteSpace(name) && !string.Equals(name, address, StringComparison.OrdinalIgnoreCase))
+                    return string.IsNullOrWhiteSpace(address) ? name : $"{name} ({address})";
+                if (!string.IsNullOrWhiteSpace(address))
+                    return address;
+            }
+
+            var raw = CollapseSpaces(from?.ToString());
+            return string.IsNullOrWhiteSpace(raw) ? "(неизвестно)" : raw;
+        }
+
+        internal static string ExtractReadableBody(MimeMessage message)
+        {
+            if (message is null)
+                return "(пусто)";
+
+            var text = NormalizeEmailText(message.TextBody);
+            if (!string.IsNullOrWhiteSpace(text) && (string.IsNullOrWhiteSpace(message.HtmlBody) || !IsHtmlPlaceholder(text)))
+                return text;
+
+            if (!string.IsNullOrWhiteSpace(message.HtmlBody))
+            {
+                var fromHtml = HtmlToPlainText(message.HtmlBody);
+                if (!string.IsNullOrWhiteSpace(fromHtml))
+                    return fromHtml;
+            }
+
+            return string.IsNullOrWhiteSpace(text) ? "(пусто)" : text;
+        }
+
+        internal static string HtmlToPlainText(string html)
+        {
+            if (string.IsNullOrWhiteSpace(html))
+                return "";
+
+            var cleaned = HtmlCommentRegex().Replace(html, "");
+            cleaned = HtmlIgnoredBlockRegex().Replace(cleaned, "");
+            cleaned = HtmlAnchorRegex().Replace(cleaned, match =>
+            {
+                var url = WebUtility.HtmlDecode(match.Groups["url"].Value).Trim();
+                var labelRaw = HtmlTagRegex().Replace(match.Groups["text"].Value, " ");
+                var label = CollapseSpaces(WebUtility.HtmlDecode(labelRaw))
+                    .Replace("[", "")
+                    .Replace("]", "")
+                    .Replace("(", "")
+                    .Replace(")", "")
+                    .Trim();
+
+                if (url.Length <= MaxInlineLinkLength && !string.IsNullOrWhiteSpace(label) && !string.Equals(label, url, StringComparison.OrdinalIgnoreCase))
+                    return $"[{label}]({url})";
+                if (string.IsNullOrWhiteSpace(label) && url.Length <= MaxInlineLinkLength)
+                    return url;
+                return label;
+            });
+            cleaned = HtmlLineBreakRegex().Replace(cleaned, "\n");
+            cleaned = HtmlCellBreakRegex().Replace(cleaned, " ");
+            cleaned = HtmlTagRegex().Replace(cleaned, "");
+            cleaned = WebUtility.HtmlDecode(cleaned);
+            return NormalizeEmailText(cleaned);
+        }
+
+        internal static string NormalizeEmailText(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return "";
+
+            var text = InvisibleCharsRegex().Replace(raw, "")
+                .Replace('\u00A0', ' ')
+                .Replace("\r\n", "\n")
+                .Replace('\r', '\n')
+                .Replace("```", "'''");
+
+            var lines = text.Split('\n');
+            for (var i = 0; i < lines.Length; i++)
+                lines[i] = HorizontalSpacesRegex().Replace(lines[i], " ").Trim();
+
+            var joined = string.Join('\n', lines);
+            return ExtraBlankLinesRegex().Replace(joined, "\n\n").Trim();
+        }
+
+        private static bool IsHtmlPlaceholder(string text) =>
+            text.Length < 200
+            && (text.Contains("view this email", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("html version", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("supports html", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("html-верси", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("поддерживает html", StringComparison.OrdinalIgnoreCase));
 
         public Task StartSweeperAsync(CancellationToken cancellationToken = default)
         {

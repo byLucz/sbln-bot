@@ -474,7 +474,8 @@ namespace sblngavnav6.Audio8
                 if (player is null)
                     return;
 
-                await TeardownPlayerCoreAsync(player, CancellationToken.None).ConfigureAwait(false);
+                var (finalNowPlaying, panels) = await PrepareFinalNowPlayingAndDetachAsync(player, reportSession: true, CancellationToken.None).ConfigureAwait(false);
+                await TeardownPlayerCoreAsync(player, CancellationToken.None, finalNowPlaying, panels).ConfigureAwait(false);
                 MarkStateDirty();
             }
             finally
@@ -505,25 +506,7 @@ namespace sblngavnav6.Audio8
                 var player = GetPlayer(guildId) ?? fallbackPlayer;
                 if (player is null) return;
 
-                (IUserMessage Message, Embed Embed)? finalNowPlaying = null;
-                IUserMessage[] panels = null;
-
-                using var npTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                npTimeout.CancelAfter(TimeSpan.FromSeconds(3));
-                try
-                {
-                    await player.RunNowPlayingAsync(async () =>
-                    {
-                        finalNowPlaying = await BuildFinalNowPlayingAsync(player, reportSession).ConfigureAwait(false);
-                        panels = player.DetachPanels();
-                    }, npTimeout.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                {
-                    if (finalNowPlaying is null)
-                        finalNowPlaying = await BuildFinalNowPlayingAsync(player, reportSession).ConfigureAwait(false);
-                    panels ??= player.DetachPanels();
-                }
+                var (finalNowPlaying, panels) = await PrepareFinalNowPlayingAndDetachAsync(player, reportSession, cancellationToken).ConfigureAwait(false);
 
                 _voluntaryLeaves[guildId] = DateTimeOffset.UtcNow;
                 _states.DropGuild(guildId);
@@ -539,6 +522,33 @@ namespace sblngavnav6.Audio8
             }
         }
 
+        private static async Task<((IUserMessage Message, Embed Embed)? FinalNowPlaying, IUserMessage[] Panels)> PrepareFinalNowPlayingAndDetachAsync(
+            Audio8Player player,
+            bool reportSession,
+            CancellationToken cancellationToken)
+        {
+            (IUserMessage Message, Embed Embed)? finalNowPlaying = null;
+            IUserMessage[] panels = null;
+
+            using var npTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            npTimeout.CancelAfter(TimeSpan.FromSeconds(3));
+            try
+            {
+                await player.RunNowPlayingAsync(async () =>
+                {
+                    finalNowPlaying = await BuildFinalNowPlayingAsync(player, reportSession).ConfigureAwait(false);
+                    panels = player.DetachPanels();
+                }, npTimeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                finalNowPlaying ??= await BuildFinalNowPlayingAsync(player, reportSession).ConfigureAwait(false);
+                panels ??= player.DetachPanels();
+            }
+
+            return (finalNowPlaying, panels ?? []);
+        }
+
         private static async Task<(IUserMessage Message, Embed Embed)?> BuildFinalNowPlayingAsync(Audio8Player player, bool reportSession)
         {
             if (!reportSession)
@@ -548,9 +558,6 @@ namespace sblngavnav6.Audio8
             var session = player.SnapshotSession();
             var track = player.CurrentTrack ?? player.NowPlayingTrack;
             if (player.NowPlayingMessage is not { } npMsg || track is null)
-                return null;
-
-            if (session.Tracks == 0 && player.CurrentTrack is null)
                 return null;
 
             if (session.Tracks == 0)
@@ -1246,17 +1253,31 @@ namespace sblngavnav6.Audio8
 
         public async Task StopPlaybackAsync(Audio8Player player, CancellationToken cancellationToken = default)
         {
-            var panels = await player.LockedAsync(async () =>
+            var (finalNowPlaying, panels) = await PrepareFinalNowPlayingAndDetachAsync(player, reportSession: true, cancellationToken).ConfigureAwait(false);
+
+            await player.LockedAsync(async () =>
             {
-                var detached = player.DetachPanels();
                 player.RepeatMode = TrackRepeatMode.None;
                 player.AutoplayEnabled = false;
                 player.BumpRadioEpoch();
                 player.ClearRadioBuffer();
+                player.ResetSessionStats();
                 await player.Queue.ClearAsync(cancellationToken).ConfigureAwait(false);
                 await player.StopAsync(cancellationToken).ConfigureAwait(false);
-                return detached;
             }, cancellationToken).ConfigureAwait(false);
+
+            if (finalNowPlaying is { } final)
+            {
+                try
+                {
+                    await ModifyAsync(final.Message, embed: final.Embed, clearControls: true).ConfigureAwait(false);
+                    panels = panels.Where(msg => msg.Id != final.Message.Id).ToArray();
+                }
+                catch (Exception ex) when (ex is HttpException or TimeoutException or OperationCanceledException)
+                {
+                    await LoggingService.LogWarningAsync(LogSource, $"Не смог обновить итог сессии {final.Message.Id}: {ex.Message}").ConfigureAwait(false);
+                }
+            }
 
             _ = ClearMessageControlsAsync(panels);
             _ = ClearVoiceStatusAsync(player.GuildId);
@@ -1492,7 +1513,7 @@ namespace sblngavnav6.Audio8
         public MessageComponent BuildControls(Action<ComponentBuilder, int> controls) =>
             _pager.BuildControls(controls);
 
-        internal async Task EnforceTrackLimitsAsync(CancellationToken cancellationToken = default)
+        internal async Task EnforceTrackLimitsAsync(Audio8Db db = null, CancellationToken cancellationToken = default)
         {
             foreach (var player in _audio.Players.Players.OfType<Audio8Player>())
             {
@@ -1511,29 +1532,30 @@ namespace sblngavnav6.Audio8
 
                 try
                 {
-                    var (acted, wasSkipped, overrunPos) = await player.LockedAsync(async () =>
+                    var (acted, wasSkipped, tryRadio, overrunPos) = await player.LockedAsync(async () =>
                     {
                         if (player.State is not PlayerState.Playing || player.SilentMode || _states.IsVoteRunning(player.GuildId))
-                            return (false, false, TimeSpan.Zero);
+                            return (false, false, false, TimeSpan.Zero);
 
                         if (!ReferenceEquals(player.CurrentTrack, candidate))
-                            return (false, false, TimeSpan.Zero);
+                            return (false, false, false, TimeSpan.Zero);
 
                         var currentPos = player.Position?.Position ?? TimeSpan.Zero;
                         var currentSpeed = Math.Min((player.Filters.Timescale?.Speed ?? 1f) * (player.Filters.Timescale?.Rate ?? 1f), 1f);
                         if (currentSpeed <= 0f || currentPos <= candidate.Duration / currentSpeed + Timeouts.OverrunTolerance)
-                            return (false, false, TimeSpan.Zero);
+                            return (false, false, false, TimeSpan.Zero);
 
                         if (player.Queue.Count >= 1)
                         {
                             await player.SkipAsync(1, cancellationToken).ConfigureAwait(false);
-                            return (true, true, currentPos);
+                            return (true, true, false, currentPos);
                         }
 
+                        var shouldRadio = player.AutoplayEnabled;
                         player.RepeatMode = TrackRepeatMode.None;
                         await player.Queue.ClearAsync(cancellationToken).ConfigureAwait(false);
                         await player.StopAsync(cancellationToken).ConfigureAwait(false);
-                        return (true, false, currentPos);
+                        return (true, false, shouldRadio, currentPos);
                     }, cancellationToken).ConfigureAwait(false);
 
                     if (!acted)
@@ -1543,11 +1565,21 @@ namespace sblngavnav6.Audio8
                         LogSource,
                         $"Трек переиграл длительность g={player.GuildId}: {overrunPos:hh\\:mm\\:ss} из {candidate.Duration:hh\\:mm\\:ss}, скипаю \"{candidate.Title}\"");
 
+                    var radioStarted = false;
+                    if (tryRadio)
+                        radioStarted = await TryPlayRadioNextAsync(player, candidate, db, cancellationToken).ConfigureAwait(false);
+
+                    if (!wasSkipped && !radioStarted)
+                        await ClearVoiceStatusAsync(player.GuildId).ConfigureAwait(false);
+
                     var channel = ResolveTextChannel(player);
                     if (channel is null)
                         continue;
 
-                    var next = wasSkipped ? "перехожу дальше" : "очередь пуста, останавливаю";
+                    var next = wasSkipped ? "перехожу дальше"
+                        : radioStarted ? "радио переходит дальше"
+                        : tryRadio ? "радио не нашло следующий трек, останавливаю"
+                        : "очередь пуста, останавливаю";
                     await SendAsync(channel, await Audio8Embeds.Error(
                         "плеер",
                         $"{TrackLabel(candidate.Author, candidate.Title, candidate.Uri?.ToString())} переиграл свою длительность, {next}")).ConfigureAwait(false);

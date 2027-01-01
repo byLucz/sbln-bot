@@ -139,7 +139,8 @@ namespace sblngavnav6.Audio8
         public static Task<Embed> NowPlaying(
             LavalinkTrack track,
             Audio8Player player,
-            (int Tracks, TimeSpan Listened)? sessionEnded = null)
+            (int Tracks, TimeSpan Listened)? sessionEnded = null,
+            bool queueEnded = false)
         {
             var extra = new List<string>();
 
@@ -157,7 +158,10 @@ namespace sblngavnav6.Audio8
             if (player.AutoplayEnabled)
                 extra.Add("📻 **Радио:** вкл");
 
-            if (sessionEnded is null && (player.IsPaused || player.State is PlayerState.Paused))
+            if (sessionEnded is null && queueEnded)
+                extra.Add("⏹️ **Очередь закончилась**");
+
+            if (sessionEnded is null && !queueEnded && (player.IsPaused || player.State is PlayerState.Paused))
                 extra.Add("⏸️ **На паузе**");
 
             if (player.IsRestored(track))

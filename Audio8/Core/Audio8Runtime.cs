@@ -390,7 +390,7 @@ namespace sblngavnav6.Audio8
                             await RunGuardedAsync("Сохранение снимка не удалось", () => _persistence.SaveAsync(ct => _service.CaptureStateAsync(ct), cancellationToken), cancellationToken).ConfigureAwait(false);
                     }
 
-                    await RunGuardedAsync("Проверка длительности не удалась", () => _service.EnforceTrackLimitsAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
+                    await RunGuardedAsync("Проверка длительности не удалась", () => _service.EnforceTrackLimitsAsync(_db, cancellationToken), cancellationToken).ConfigureAwait(false);
                     await RunGuardedAsync("Очистка плееров-призраков не удалась", () => _service.CleanupGhostPlayersAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
 
                     if (DateTimeOffset.UtcNow - _lastStatsFlushUtc >= Timeouts.StatsFlushInterval)

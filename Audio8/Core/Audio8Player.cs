@@ -391,6 +391,19 @@ namespace sblngavnav6.Audio8
             }
         }
 
+        internal void ResetSessionStats()
+        {
+            lock (_sessionLock)
+            {
+                _sessionTracks = 0;
+                _sessionListened = TimeSpan.Zero;
+                _sessionActiveSince = null;
+                _sessionTrackActive = false;
+                _sessionActiveKey = null;
+                _explicitSeek = null;
+            }
+        }
+
         internal TimeSpan GetEffectivePosition() =>
             ResolveEffectivePosition(CurrentTrack, Position, IsPaused || State is PlayerState.Paused, DateTimeOffset.UtcNow);
 

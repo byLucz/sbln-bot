@@ -337,6 +337,7 @@ namespace sblngavnav6.Audio8
         private readonly ConcurrentDictionary<ulong, DateTimeOffset> _lastProblemReport = new();
         private readonly ConcurrentDictionary<ulong, byte> _reserveInFlight = new();
         private readonly ConcurrentDictionary<ulong, (string Key, DateTimeOffset At)> _recentFailures = new();
+        private readonly ConcurrentDictionary<ulong, (int Count, DateTimeOffset At)> _radioFailureStreak = new();
 
         private readonly IAudioService _audio;
         private readonly Audio8Service _service;
@@ -374,6 +375,7 @@ namespace sblngavnav6.Audio8
             PruneOlder(_lastReserve, static v => v, cutoff);
             PruneOlder(_lastProblemReport, static v => v, cutoff);
             PruneOlder(_recentFailures, static v => v.At, cutoff);
+            PruneOlder(_radioFailureStreak, static v => v.At, cutoff);
 
             static void PruneOlder<T>(ConcurrentDictionary<ulong, T> map, Func<T, DateTimeOffset> getAt, DateTimeOffset cutoff)
             {
@@ -396,6 +398,8 @@ namespace sblngavnav6.Audio8
 
             if (player.CurrentTrack is { } current && Audio8Service.TrackKey(current) != trackKey)
                 return;
+
+            _radioFailureStreak.TryRemove(player.GuildId, out _);
 
             if (!player.SilentMode)
             {
@@ -479,7 +483,7 @@ namespace sblngavnav6.Audio8
 
             if (!player.AutoplayEnabled)
             {
-                _ = _service.ClearVoiceStatusAsync(player.GuildId);
+                _ = MarkQueueEndedAsync(player);
                 return Task.CompletedTask;
             }
 
@@ -492,7 +496,31 @@ namespace sblngavnav6.Audio8
             if (!await _service.TryPlayRadioNextAsync(player, seed, _db).ConfigureAwait(false)
                 && player.CurrentTrack is null
                 && player.Queue.IsEmpty)
-                await _service.ClearVoiceStatusAsync(player.GuildId).ConfigureAwait(false);
+                await MarkQueueEndedAsync(player).ConfigureAwait(false);
+        }
+
+        private async Task MarkQueueEndedAsync(Audio8Player player)
+        {
+            await _service.ClearVoiceStatusAsync(player.GuildId).ConfigureAwait(false);
+
+            try
+            {
+                await player.RunNowPlayingAsync(async () =>
+                {
+                    if (player.State is PlayerState.Destroyed
+                        || player.CurrentTrack is not null
+                        || !player.Queue.IsEmpty
+                        || player.NowPlayingMessage is not { } message
+                        || player.NowPlayingTrack is not { } track)
+                        return;
+
+                    var embed = await Audio8Embeds.NowPlaying(track, player, queueEnded: true).ConfigureAwait(false);
+                    await _service.ModifyAsync(message, embed).ConfigureAwait(false);
+                }).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpException or TimeoutException or ObjectDisposedException or OperationCanceledException)
+            {
+            }
         }
 
         private Task OnTrackExceptionAsync(object sender, TrackExceptionEventArgs args)
@@ -547,23 +575,49 @@ namespace sblngavnav6.Audio8
 
             var nowRecovery = DateTimeOffset.UtcNow;
 
-            if (_lastRecovery.TryGetValue(player.GuildId, out var last) && nowRecovery - last < RecoveryCooldown)
-                return;
-
-            _lastRecovery[player.GuildId] = nowRecovery;
-
-            if (_service.ResolveTextChannel(player) is not { } channel)
-                return;
-
-            try
+            if (!(_lastRecovery.TryGetValue(player.GuildId, out var last) && nowRecovery - last < RecoveryCooldown))
             {
-                await _search.OfferAlternativesAsync(player.GuildId, channel, track).ConfigureAwait(false);
+                _lastRecovery[player.GuildId] = nowRecovery;
+
+                if (_service.ResolveTextChannel(player) is { } channel)
+                {
+                    try
+                    {
+                        await _search.OfferAlternativesAsync(player.GuildId, channel, track).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        await LoggingService.LogWarningAsync(
+                            LogSource,
+                            $"Не смог предложить замену g={player.GuildId}: {ex.Message}");
+                    }
+                }
             }
-            catch (Exception ex)
+
+            if (player.AutoplayEnabled
+                && player.Queue.IsEmpty
+                && !player.RepeatEnabled
+                && !player.SilentMode
+                && _service.IsBotInVoice(player.GuildId))
             {
-                await LoggingService.LogWarningAsync(
-                    LogSource,
-                    $"Не смог предложить замену g={player.GuildId}: {ex.Message}");
+                var streakNow = DateTimeOffset.UtcNow;
+                var nextStreak = _radioFailureStreak.TryGetValue(player.GuildId, out var prev) && streakNow - prev.At < TimeSpan.FromSeconds(60)
+                    ? prev.Count + 1
+                    : 1;
+
+                if (nextStreak <= 3)
+                {
+                    _radioFailureStreak[player.GuildId] = (nextStreak, streakNow);
+                    if (track is not null)
+                    {
+                        await player.LockedAsync(async () =>
+                        {
+                            if (ReferenceEquals(player.CurrentTrack, track))
+                                await player.StopAsync().ConfigureAwait(false);
+                        }).ConfigureAwait(false);
+                    }
+                    await HandleAutoplayOrClearStatusAsync(player, track).ConfigureAwait(false);
+                }
             }
         }
 
@@ -670,26 +724,29 @@ namespace sblngavnav6.Audio8
                 return;
 
             var unstuck = false;
+            var tryRadio = false;
+            var queueEmpty = false;
             try
             {
-                unstuck = await player.LockedAsync(async () =>
+                (unstuck, tryRadio, queueEmpty) = await player.LockedAsync(async () =>
                 {
                     if (player.State is PlayerState.Destroyed || player.SilentMode || _service.IsVoteRunning(player.GuildId))
-                        return false;
+                        return (false, false, false);
 
                     if (args.Track is not null && !ReferenceEquals(player.CurrentTrack, args.Track))
-                        return false;
+                        return (false, false, false);
 
                     if (player.Queue.Count >= 1)
                     {
                         await player.SkipAsync(1).ConfigureAwait(false);
-                        return true;
+                        return (true, false, false);
                     }
 
+                    var shouldRadio = player.AutoplayEnabled;
                     player.RepeatMode = TrackRepeatMode.None;
                     await player.Queue.ClearAsync().ConfigureAwait(false);
                     await player.StopAsync().ConfigureAwait(false);
-                    return true;
+                    return (true, shouldRadio, true);
                 }).ConfigureAwait(false);
             }
             catch (ObjectDisposedException) { }
@@ -707,6 +764,11 @@ namespace sblngavnav6.Audio8
                     args.Track,
                     $"трек завис больше чем на {args.Threshold.TotalSeconds:0}с, пропускаю",
                     $"TrackStuck: {args.Threshold}").ConfigureAwait(false);
+
+                if (tryRadio)
+                    await HandleAutoplayOrClearStatusAsync(player, args.Track).ConfigureAwait(false);
+                else if (queueEmpty)
+                    await MarkQueueEndedAsync(player).ConfigureAwait(false);
             }
         }
 
