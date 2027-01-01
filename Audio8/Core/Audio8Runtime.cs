@@ -516,6 +516,7 @@ namespace sblngavnav6.Audio8
                     provider.GetRequiredService<Audio8StatsTracker>(),
                     provider.GetRequiredService<Audio8Persistence>()))
                 .AddSingleton<Audio8SearchService>()
+                .AddSingleton<Audio8LavaSearchService>()
                 .AddSingleton<Audio8Reserve>()
                 .AddSingleton<Audio8Db>()
                 .AddSingleton<Audio8LikesService>()
