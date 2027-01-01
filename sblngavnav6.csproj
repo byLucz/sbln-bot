@@ -21,6 +21,7 @@
       <TargetPath>images\%(Filename)%(Extension)</TargetPath>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <EmbeddedResource Include="PPM\Web\PpmMiniApp.html" LogicalName="sblngavnav6.PPM.Web.PpmMiniApp.html" />
   </ItemGroup>
 
   <ItemGroup>

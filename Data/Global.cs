@@ -105,6 +105,9 @@ namespace sblngavnav6.Data
                 public static readonly int ppmTtlMinutes = Int("Mail:MailTtlMinutes", 15);
                 public static readonly int ppmTempPerDay = Int("Mail:MailTempPerDay", 5);
                 public static readonly int ppmPermanentMax = Int("Mail:MailPermanentMax", 3);
+                public static readonly string ppmWebUrl = Str("Mail:MailWebUrl");
+                public static readonly string ppmWebHost = Str("Mail:MailWebHost", "127.0.0.1");
+                public static readonly int ppmWebPort = Int("Mail:MailWebPort", 0);
 
                 public static readonly int booksSeason = Int("Books:BooksSeason", 2);
                 public static readonly string booksCountry = Str("Books:BooksCountry", "PL");

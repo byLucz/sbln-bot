@@ -59,7 +59,10 @@
     "MailContainer": "CONTAINER_NAME",
     "MailTtlMinutes": "15",
     "MailTempPerDay": "5",
-    "MailPermanentMax": "1"
+    "MailPermanentMax": "1",
+    "MailWebUrl": "",
+    "MailWebHost": "127.0.0.1",
+    "MailWebPort": "0"
   },
   "Books": {
     "BooksSeason": "2",

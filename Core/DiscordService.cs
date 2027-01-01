@@ -27,6 +27,7 @@ namespace sblngavnav6.Core
         private Audio8Runtime _audio;
         private StreamMonoService _streams;
         private PpmService _ppm;
+        private PpmWebServer _ppmWeb;
         private FrontierService _frontier;
         private WelcomeService _welcome;
         private PaginatorService _pager;
@@ -95,6 +96,7 @@ namespace sblngavnav6.Core
                 _audio = _services.GetRequiredService<Audio8Runtime>();
                 _welcome = _services.GetRequiredService<WelcomeService>();
                 _ppm = _services.GetRequiredService<PpmService>();
+                _ppmWeb = _services.GetRequiredService<PpmWebServer>();
                 _pager = _services.GetRequiredService<PaginatorService>();
                 _remnaWatch = _services.GetRequiredService<RemnaWatchService>();
                 _portal = _services.GetRequiredService<PortalService>();
@@ -142,6 +144,7 @@ namespace sblngavnav6.Core
                 _remnaWatch.Start(stopping.Token);
                 _portal.Start(stopping.Token);
                 await _ppm.StartSweeperAsync(stopping.Token);
+                _ppmWeb.Start(stopping.Token);
 
                 lock (_readyLock)
                 {
@@ -267,6 +270,9 @@ namespace sblngavnav6.Core
 
             if (_welcome != null)
                 yield return ("Welcome", _welcome.StopAsync);
+
+            if (_ppmWeb != null)
+                yield return ("PPM Mini App", _ppmWeb.StopAsync);
 
             if (_ppm != null)
                 yield return ("PPM", _ppm.StopAsync);

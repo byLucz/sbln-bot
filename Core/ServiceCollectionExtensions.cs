@@ -74,12 +74,15 @@ namespace sblngavnav6.Core
                 .AddSingleton<PpmServerService>()
                 .AddSingleton<PpmPanels>()
                 .AddSingleton<PpmService>()
+                .AddSingleton<PpmMiniAppAuth>()
+                .AddSingleton<PpmWebServer>()
                 .AddSingleton<GVRSettingsStore>()
                 .AddSingleton<BugReportService>()
                 .AddSingleton<RagentClient>()
                 .AddSingleton<ITelegramHelpSource, TelegramHelpSource>()
                 .AddSingleton<ITelegramWeatherSource, TelegramWeatherSource>()
                 .AddSingleton<ITelegramSheffSource, TelegramSheffSource>()
+                .AddSingleton<ITelegramPpmSource, TelegramPpmSource>()
                 .AddTelegramExtensions()
                 .AddFrontier(o =>
                 {

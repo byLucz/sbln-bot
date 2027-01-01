@@ -14,6 +14,43 @@ using static sblngavnav6.Data.DataRoots;
 
 namespace sblngavnav6.PPM
 {
+    public sealed record PpmLimitsSnapshot(
+        int PermanentUsed,
+        int PermanentMax,
+        int TempUsedToday,
+        int TempPerDay,
+        int TtlMinutes,
+        string Domain);
+
+    public sealed record PpmAttachmentInfo(
+        string FileName,
+        string ContentType,
+        long Size);
+
+    public sealed record PpmMessageSummary(
+        uint Uid,
+        string FolderKey,
+        string FolderLabel,
+        string From,
+        string Subject,
+        DateTimeOffset DateUtc,
+        bool Unread,
+        bool HasAttachments,
+        string Preview);
+
+    public sealed record PpmMessageDetail(
+        uint Uid,
+        string FolderKey,
+        string FolderLabel,
+        string From,
+        string To,
+        string Subject,
+        DateTimeOffset DateUtc,
+        string TextBody,
+        string HtmlBody,
+        string OtpCode,
+        IReadOnlyList<PpmAttachmentInfo> Attachments);
+
     public sealed partial class PpmService : IAsyncDisposable
     {
         private const string LogSource = "PPMAN";
@@ -45,6 +82,27 @@ namespace sblngavnav6.PPM
 
         [GeneratedRegex(@"[\u200B\u200C\u200D\uFEFF\u034F\u00AD]")]
         private static partial Regex InvisibleCharsRegex();
+
+        [GeneratedRegex(@"<(script|noscript|iframe|frame|frameset|object|embed|applet|base)\b[^>]*>.*?</\1>|<(iframe|frame|object|embed|applet|base)\b[^>]*/?>|<meta\b[^>]*http-equiv\s*=\s*[""']?refresh[""']?[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+        private static partial Regex UnsafeHtmlBlockRegex();
+
+        [GeneratedRegex(@"\s+on[a-z]+\s*=\s*(?:""[^""]*""|'[^']*'|[^\s>]+)", RegexOptions.IgnoreCase)]
+        private static partial Regex InlineEventAttrRegex();
+
+        [GeneratedRegex(@"\b(?:javascript|vbscript)\s*:", RegexOptions.IgnoreCase)]
+        private static partial Regex UnsafeSchemeRegex();
+
+        [GeneratedRegex(@"(?:код|otp|pin|пин|пароль|подтвержд\w*|code|verify|verification|security|login|вход|авториз\w*)", RegexOptions.IgnoreCase)]
+        private static partial Regex OtpKeywordRegex();
+
+        [GeneratedRegex(@"(?<![$€£₽\d.,:])(?<!\d-)\b(?<code>\d{4,8})\b(?![$€£₽\d.,%])")]
+        private static partial Regex OtpDigitsRegex();
+
+        [GeneratedRegex(@"\b(?<code>(?=[A-Z0-9]{5,8}\b)(?=(?:[A-Z]*\d){2,})[A-Z0-9]+)\b")]
+        private static partial Regex OtpAlphaNumRegex();
+
+        [GeneratedRegex(@"^\s*(?<code>\d{4,8})\s*$")]
+        private static partial Regex StandaloneDigitsLineRegex();
 
         private readonly PpmServerService _mail;
         private readonly PpmPanels _panels;
@@ -327,6 +385,257 @@ namespace sblngavnav6.PPM
                 .Take(max)
                 .ToList();
         }
+
+        public async Task<PpmLimitsSnapshot> GetLimitsSnapshotAsync(string ownerId)
+        {
+            var permanentUsed = await DataBase.CountPpmPermanent(ownerId).ConfigureAwait(false);
+            var (tempUsed, _) = await DataBase.CountPpmTempCreated(ownerId, DateTime.UtcNow.AddDays(-1)).ConfigureAwait(false);
+
+            return new PpmLimitsSnapshot(
+                permanentUsed,
+                Global.Vars.Cfg.ppmPermanentMax,
+                tempUsed,
+                Global.Vars.Cfg.ppmTempPerDay,
+                Global.Vars.Cfg.ppmTtlMinutes,
+                Global.Vars.Cfg.ppmDomain);
+        }
+
+        public async Task<List<PpmMessageSummary>> ReadSummariesAsync(PpmMailbox box, int max = 25, CancellationToken cancellationToken = default)
+        {
+            if (!Global.Vars.Cfg.ppmEnabled) throw new InvalidOperationException("PPM отключён в конфигурации");
+            max = Math.Clamp(max, 1, 50);
+
+            var result = new List<PpmMessageSummary>();
+            using var client = await ConnectAsync(box, cancellationToken).ConfigureAwait(false);
+
+            await CollectSummariesAsync(client.Inbox, "inbox", null, result, max, cancellationToken).ConfigureAwait(false);
+
+            var junk = TryGetSpecial(client, SpecialFolder.Junk);
+            if (junk is not null && junk.FullName != client.Inbox.FullName)
+                await CollectSummariesAsync(junk, "junk", "спам", result, max, cancellationToken).ConfigureAwait(false);
+
+            try { await client.DisconnectAsync(true, cancellationToken).ConfigureAwait(false); }
+            catch (Exception) { }
+
+            return result
+                .OrderByDescending(item => item.DateUtc)
+                .Take(max)
+                .ToList();
+        }
+
+        private static async Task CollectSummariesAsync(
+            IMailFolder folder,
+            string folderKey,
+            string folderLabel,
+            List<PpmMessageSummary> result,
+            int max,
+            CancellationToken cancellationToken)
+        {
+            try { await folder.OpenAsync(FolderAccess.ReadOnly, cancellationToken).ConfigureAwait(false); }
+            catch (Exception) { return; }
+
+            if (folder.Count <= 0)
+                return;
+
+            var start = Math.Max(0, folder.Count - max);
+            var end = folder.Count - 1;
+            const MessageSummaryItems items = MessageSummaryItems.UniqueId
+                | MessageSummaryItems.Envelope
+                | MessageSummaryItems.Flags
+                | MessageSummaryItems.PreviewText
+                | MessageSummaryItems.BodyStructure;
+
+            IList<IMessageSummary> summaries;
+            try { summaries = await folder.FetchAsync(start, end, items, cancellationToken).ConfigureAwait(false); }
+            catch (Exception) { return; }
+
+            foreach (var summary in summaries)
+            {
+                var subject = CollapseSpaces(summary.Envelope?.Subject);
+                var preview = NormalizeEmailText(summary.PreviewText);
+                if (preview.Length > 180)
+                    preview = preview[..180].TrimEnd() + "...";
+
+                result.Add(new PpmMessageSummary(
+                    summary.UniqueId.Id,
+                    folderKey,
+                    folderLabel,
+                    FormatSender(summary.Envelope?.From),
+                    string.IsNullOrWhiteSpace(subject) ? "(без темы)" : subject,
+                    (summary.Envelope?.Date ?? DateTimeOffset.UtcNow).ToUniversalTime(),
+                    !(summary.Flags?.HasFlag(MessageFlags.Seen) ?? false),
+                    summary.Attachments.Any(),
+                    preview));
+            }
+        }
+
+        public async Task<PpmMessageDetail> ReadMessageDetailAsync(
+            PpmMailbox box,
+            string folderKey,
+            uint uid,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Global.Vars.Cfg.ppmEnabled) throw new InvalidOperationException("PPM отключён в конфигурации");
+
+            using var client = await ConnectAsync(box, cancellationToken).ConfigureAwait(false);
+            var isJunk = string.Equals(folderKey, "junk", StringComparison.OrdinalIgnoreCase);
+            var folder = isJunk ? TryGetSpecial(client, SpecialFolder.Junk) : client.Inbox;
+            if (folder is null)
+                return null;
+
+            var openedRw = false;
+            try
+            {
+                await folder.OpenAsync(FolderAccess.ReadWrite, cancellationToken).ConfigureAwait(false);
+                openedRw = true;
+            }
+            catch (Exception)
+            {
+                try { await folder.OpenAsync(FolderAccess.ReadOnly, cancellationToken).ConfigureAwait(false); }
+                catch (Exception) { return null; }
+            }
+
+            var uniqueId = new UniqueId(uid);
+            MimeMessage message;
+            try
+            {
+                message = await folder.GetMessageAsync(uniqueId, cancellationToken).ConfigureAwait(false);
+            }
+            catch (MessageNotFoundException)
+            {
+                return null;
+            }
+
+            if (openedRw)
+            {
+                try { await folder.AddFlagsAsync(uniqueId, MessageFlags.Seen, true, cancellationToken).ConfigureAwait(false); }
+                catch (Exception) { }
+            }
+
+            try { await client.DisconnectAsync(true, cancellationToken).ConfigureAwait(false); }
+            catch (Exception) { }
+
+            var textBody = ExtractReadableBody(message);
+            var htmlBody = SanitizeEmailHtml(message.HtmlBody);
+            var subject = CollapseSpaces(message.Subject);
+            var attachments = new List<PpmAttachmentInfo>();
+
+            foreach (var part in message.Attachments)
+            {
+                if (part is MimePart mimePart)
+                {
+                    long size = 0;
+                    if (mimePart.Content is not null)
+                    {
+                        try
+                        {
+                            using var ms = new MemoryStream();
+                            mimePart.Content.DecodeTo(ms);
+                            size = ms.Length;
+                        }
+                        catch (Exception) { size = 0; }
+                    }
+                    attachments.Add(new PpmAttachmentInfo(
+                        string.IsNullOrWhiteSpace(mimePart.FileName) ? "attachment" : mimePart.FileName,
+                        mimePart.ContentType?.MimeType ?? "application/octet-stream",
+                        size));
+                }
+                else if (part is MessagePart msgPart)
+                {
+                    attachments.Add(new PpmAttachmentInfo(
+                        string.IsNullOrWhiteSpace(msgPart.ContentDisposition?.FileName) ? "message.eml" : msgPart.ContentDisposition.FileName,
+                        "message/rfc822",
+                        0));
+                }
+            }
+
+            return new PpmMessageDetail(
+                uid,
+                isJunk ? "junk" : "inbox",
+                isJunk ? "спам" : null,
+                FormatSender(message.From),
+                FormatSender(message.To),
+                string.IsNullOrWhiteSpace(subject) ? "(без темы)" : subject,
+                message.Date.ToUniversalTime(),
+                textBody,
+                string.IsNullOrWhiteSpace(htmlBody) ? null : htmlBody,
+                ExtractOtpCode(subject, textBody),
+                attachments);
+        }
+
+        internal static string SanitizeEmailHtml(string html)
+        {
+            if (string.IsNullOrWhiteSpace(html))
+                return "";
+
+            var cleaned = UnsafeHtmlBlockRegex().Replace(html, "");
+            cleaned = InlineEventAttrRegex().Replace(cleaned, "");
+            cleaned = UnsafeSchemeRegex().Replace(cleaned, "");
+            return cleaned.Trim();
+        }
+
+        internal static string ExtractOtpCode(string subject, string textBody)
+        {
+            var combined = string.Join('\n', new[] { subject, textBody }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            if (string.IsNullOrWhiteSpace(combined))
+                return null;
+
+            var lines = combined.Split('\n');
+            var keywordCountdown = 0;
+
+            foreach (var rawLine in lines)
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0)
+                    continue;
+
+                var hasKeyword = OtpKeywordRegex().IsMatch(line);
+                if (hasKeyword)
+                    keywordCountdown = 2;
+
+                if (keywordCountdown > 0)
+                {
+                    var skipYear = line.Contains("copyright", StringComparison.OrdinalIgnoreCase) || line.Contains('©');
+                    if (!skipYear)
+                    {
+                        foreach (Match match in OtpDigitsRegex().Matches(line))
+                        {
+                            var code = match.Groups["code"].Value;
+                            if (IsLikelyYear(code) && !hasKeyword)
+                                continue;
+                            return code;
+                        }
+
+                        if (!hasKeyword || line.Length <= 80)
+                        {
+                            foreach (Match match in OtpAlphaNumRegex().Matches(line))
+                            {
+                                var code = match.Groups["code"].Value;
+                                if (code.All(char.IsLetterOrDigit))
+                                    return code;
+                            }
+                        }
+                    }
+
+                    keywordCountdown--;
+                }
+            }
+
+            if ((textBody?.Length ?? 0) <= 1200)
+            {
+                foreach (var rawLine in (textBody ?? "").Split('\n'))
+                {
+                    var m = StandaloneDigitsLineRegex().Match(rawLine);
+                    if (m.Success && !IsLikelyYear(m.Groups["code"].Value))
+                        return m.Groups["code"].Value;
+                }
+            }
+
+            return null;
+        }
+
+        private static bool IsLikelyYear(string code) =>
+            code.Length == 4 && int.TryParse(code, out var year) && year is >= 2020 and <= 2035;
 
         private static IMailFolder TryGetSpecial(ImapClient client, SpecialFolder special)
         {
