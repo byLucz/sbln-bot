@@ -6,7 +6,7 @@ SVC=sbln-service
 BOT=sbln-bot
 [[ "$BASE" =~ ^/[a-zA-Z0-9_./-]+$ && "$BASE" != / && "$BASE" != *..* ]] || exit 1
 if ! docker info >/dev/null 2>&1 && [[ ${EUID:-$(id -u)} -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
-  exec sudo --preserve-env=SBLN_BASE,SBLN_NET bash "$0" "$@"
+  exec sudo --preserve-env=SBLN_BASE,SBLN_NET,EDITOR,VISUAL bash "$0" "$@"
 fi
 cmd=${1:-menu}
 if [[ $# -gt 0 ]]; then shift; fi
@@ -42,6 +42,47 @@ config_sync() {
   echo ">> конфиг $config синхронизирован с примером, прошлая версия: $config.bak"
   [[ -z "$removed" ]] || echo ">> убраны устаревшие ключи: $removed"
   return 0
+}
+
+edit_config() {
+  local config=${1:-$BASE/config.json} editor backup answer err
+  [[ -f "$config" ]] || { echo "Нет файла $config" >&2; return 1; }
+  editor=${VISUAL:-${EDITOR:-}}
+  if [[ -z "$editor" ]]; then
+    for candidate in nano vim vi; do
+      if command -v "$candidate" >/dev/null 2>&1; then
+        editor=$candidate
+        break
+      fi
+    done
+  fi
+  [[ -n "$editor" ]] || { echo 'Редактор не найден (установи nano или задай EDITOR)' >&2; return 1; }
+  backup=$(mktemp)
+  cp -p "$config" "$backup"
+  chmod 0600 "$backup" 2>/dev/null || true
+  while true; do
+    "$editor" "$config"
+    if cmp -s "$backup" "$config"; then
+      rm -f "$backup"
+      echo '>> конфиг не изменён'
+      return 0
+    fi
+    if ! command -v jq >/dev/null 2>&1 || err=$(jq empty "$config" 2>&1); then
+      rm -f "$backup"
+      chmod 0600 "$config" 2>/dev/null || true
+      echo ">> конфиг сохранён ($config). Перезапусти бота для применения."
+      return 0
+    fi
+    printf '>> ошибка JSON в %s:\n%s\n' "$config" "$err" >&2
+    read -r -p 'Открыть снова? [Y/n]: ' answer || answer=n
+    if [[ "$answer" =~ ^[nNнН] ]]; then
+      cp -p "$backup" "$config"
+      rm -f "$backup"
+      chmod 0600 "$config" 2>/dev/null || true
+      echo '>> изменения отменены, восстановлен исходный конфиг'
+      return 1
+    fi
+  done
 }
 
 wait_ready() {
@@ -333,12 +374,12 @@ menu() {
   trap 'printf "\n"' INT
   while true; do
     panel stable || true
-    printf '\n1 Статус\n2 Логи (Ctrl+C - назад)\n3 Запустить\n4 Остановить\n5 Перезапустить\n6 Обновить из master\n7 Логи Lavalink\n8 Перезапустить Lavalink\n9 Очистить docker\n0 Выход\n'
+    printf '\n1 Статус\n2 Логи (Ctrl+C - назад)\n3 Запустить\n4 Остановить\n5 Перезапустить\n6 Обновить из master\n7 Логи Lavalink\n8 Перезапустить Lavalink\n9 Очистить docker\n10 Редактировать конфиг\n0 Выход\n'
     read -r -p 'Выбери пункт: ' choice || break
     case "$choice" in
       1) action=(status) ;; 2) action=(logs) ;; 3) action=(start) ;; 4) action=(stop) ;;
       5) action=(restart) ;; 6) action=(update) ;; 7) action=(lava logs) ;; 8) action=(lava restart) ;;
-      9) action=(prune) ;;
+      9) action=(prune) ;; 10) action=(config) ;;
       0|q) break ;; *) continue ;;
     esac
     if bash "${BASH_SOURCE[0]}" "${action[@]}"; then :; else echo 'Команда не завершилась успешно.' >&2; fi
@@ -360,6 +401,7 @@ case "$cmd" in
   prune) prune "${1:-720h}" ;;
   network) network_mode "${1:-$BASE/config.json}" ;;
   config-sync) config_sync "${1:?пример}" "${2:?конфиг}" ;;
+  config) edit_config "${1:-$BASE/config.json}" ;;
   update)
     prev_sha=$(git -C "$APP" rev-parse HEAD 2>/dev/null || true)
     git -C "$APP" fetch -q origin --tags
@@ -423,6 +465,6 @@ case "$cmd" in
       *) echo 'lava status|restart|logs [N]' >&2; exit 1 ;;
     esac
     ;;
-  help) echo 'sbln: меню | panel [stable|proto] | status | logs [N] | start | stop | restart | update | prune [until|all] | lava status|restart|logs' ;;
+  help) echo 'sbln: меню | panel [stable|proto] | status | logs [N] | start | stop | restart | update | config [path] | prune [until|all] | lava status|restart|logs' ;;
   *) echo "Неизвестная команда: $cmd" >&2; exit 1 ;;
 esac

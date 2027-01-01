@@ -7,7 +7,7 @@ PCONFIG="$BASE/config-proto.json"
 PBOT=sbln-bot-proto
 [[ "$BASE" =~ ^/[a-zA-Z0-9_./-]+$ && "$BASE" != / && "$BASE" != *..* ]] || exit 1
 if ! docker info >/dev/null 2>&1 && [[ ${EUID:-$(id -u)} -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
-  exec sudo --preserve-env=SBLN_BASE,SBLN_NET bash "$0" "$@"
+  exec sudo --preserve-env=SBLN_BASE,SBLN_NET,EDITOR,VISUAL bash "$0" "$@"
 fi
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 HELPER="$ROOT/sbln.sh"
@@ -21,12 +21,12 @@ menu() {
   trap 'printf "\n"' INT
   while true; do
     bash "$HELPER" panel proto || true
-    printf '\n1 Статус proto\n2 Логи proto (Ctrl+C - назад)\n3 Обновить из proto и пересобрать\n4 Удалить proto (контейнер и образ)\n5 Перезапустить proto\n6 Запустить proto\n7 Остановить proto\n8 Логи Lavalink\n9 Перезапустить Lavalink\n10 Очистить docker\n0 Выход\n'
+    printf '\n1 Статус proto\n2 Логи proto (Ctrl+C - назад)\n3 Обновить из proto и пересобрать\n4 Удалить proto (контейнер и образ)\n5 Перезапустить proto\n6 Запустить proto\n7 Остановить proto\n8 Логи Lavalink\n9 Перезапустить Lavalink\n10 Очистить docker\n11 Редактировать конфиг proto\n0 Выход\n'
     read -r -p 'Выбери пункт: ' choice || break
     case "$choice" in
       1) action=(status) ;; 2) action=(logs) ;; 3) action=(update) ;; 4) action=(down) ;;
       5) action=(restart) ;; 6) action=(start) ;; 7) action=(stop) ;;
-      8) action=(lava logs) ;; 9) action=(lava restart) ;; 10) action=(prune) ;;
+      8) action=(lava logs) ;; 9) action=(lava restart) ;; 10) action=(prune) ;; 11) action=(config) ;;
       0|q) break ;; *) continue ;;
     esac
     if bash "${BASH_SOURCE[0]}" "${action[@]}"; then :; else echo 'Команда не завершилась успешно.' >&2; fi
@@ -79,8 +79,9 @@ case "$cmd" in
   logs) docker logs -f --tail "${1:-100}" "$PBOT" ;;
   status|pstatus) docker ps -a --filter "name=^/$PBOT$" --format 'proto: {{.Status}}' ;;
   panel) bash "$HELPER" panel proto ;;
+  config) bash "$HELPER" config "$PCONFIG" ;;
   lava) bash "$HELPER" lava "${1:-status}" "${2:-100}" ;;
   prune) bash "$HELPER" prune "${1:-72h}" ;;
-  help) echo 'Без аргументов меню proto. Команды: panel | status | logs [N] | start | stop | restart | update [checkout] | hotswap [checkout] | down | lava status|restart|logs | prune [until|all]' ;;
+  help) echo 'Без аргументов меню proto. Команды: panel | status | logs [N] | start | stop | restart | config | update [checkout] | hotswap [checkout] | down | lava status|restart|logs | prune [until|all]' ;;
   *) echo "Неизвестная команда proto: $cmd. Используй help." >&2; exit 1 ;;
 esac
